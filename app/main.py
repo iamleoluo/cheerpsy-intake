@@ -23,6 +23,7 @@ from .config import Settings
 from .crypto import Vault
 from .db import make_session_factory, sqlite_path
 from .middleware import BodyLimit, SecurityHeaders
+from .netident import ServerNetwork, fetch_server_ips, normalize_ip, start_refresher
 from .models import ROLE_LABELS, ROLES, AccessLog, AuthSession, LoginAttempt, Submission, User, utcnow
 from .security import FailureLimiter, hash_password, new_token, token_hash, verify_password
 
@@ -61,7 +62,7 @@ def is_over_threshold(failure_times: list, threshold: int, lock_minutes: int, no
     return threshold > 0 and len(failure_times) >= threshold and now < failure_times[-1] + timedelta(minutes=lock_minutes)
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, server_ip_lookup=None) -> FastAPI:
     st = (settings or Settings.from_env()).finalize()
     base = st.base_path
     app = FastAPI(title="初診個人資料表", docs_url=None, redoc_url=None, openapi_url=None,
@@ -74,6 +75,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.clock = lambda: datetime.now(TZ)  # 測試可替換（Asia/Taipei）
     app.state.login_serializer = URLSafeTimedSerializer(st.secret_key, salt="intake-login-form")
     app.state.turnstile_verify = verify_turnstile  # 測試可替換
+    allow_nets = st.allow_networks
+    server_net = app.state.server_net = ServerNetwork()
+    if st.auto_allow_enabled:  # 背景查詢，不會拖慢請求；從未成功前沒有自動白名單
+        start_refresher(server_net, server_ip_lookup or fetch_server_ips, st.server_ip_refresh)
     dbp = sqlite_path(st.database_url)
     if st.backup_enabled and dbp:
         start_scheduler(dbp, st.backup_dir, st.backup_keep, st.backup_interval)
@@ -102,6 +107,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except ValueError:
                 pass
         return request.client.host if request.client else "unknown"
+
+    def is_exempt(ip: str) -> bool:
+        """手動白名單，或（開關開啟時）等於伺服器自己的公開 IPv4／在其 IPv6 /64 內。"""
+        addr = normalize_ip(ip)
+        if addr is None:
+            return False
+        if any(addr in n for n in allow_nets if n.version == addr.version):
+            return True
+        return st.auto_allow_enabled and server_net.contains(addr)
 
     def now_tpe(request: Request | None = None) -> datetime:
         return app.state.clock()
@@ -148,32 +162,42 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @router.post("/submit", response_class=HTMLResponse)
     async def submit(request: Request, db: Session = Depends(get_db)):
         """限制策略：
-        - 失敗的送出（驗證錯誤、Turnstile、honeypot）不計入每日額度，只進寬鬆的「失敗」限制（預設每 IP 每小時 30 次）。
-        - 每日額度只算「成功儲存」的份數（Asia/Taipei 日曆日）；選用的短時間窗同樣只算成功儲存。
+        - 失敗的送出（驗證錯誤、Turnstile、honeypot）不計入任何成功額度，只進寬鬆的「失敗」限制（預設每 IP 每小時 30 次）。
+        - 全站每日上限：同一臺北日曆日成功儲存總數達門檻後，非豁免 IP 當天不再受理。
+        - 豁免 IP（白名單／自動偵測的同網路）不受全站上限與失敗封鎖限制。
+        - 每 IP 每日／短時間窗上限為選用（預設停用）。
         - 額度檢查到寫入之間沒有 await，單一事件迴圈內不會被並發送出穿過。
         """
         ip = client_ip(request)
         raw = await request.form()
+        exempt = is_exempt(ip)
         fl = request.app.state.form_fail_limiter
-        if fl.blocked(ip):  # 被封鎖期間的請求不再計失敗，封鎖會自然到期
+        if not exempt and fl.blocked(ip):  # 被封鎖期間的請求不再計失敗，封鎖會自然到期
             return render(request, "message.html", 429, title="操作過於頻繁",
                           msg="您的失敗送出次數過多，請稍後再試，或洽櫃台人員協助。")
+        if not exempt and st.global_daily_limit > 0 and db.execute(
+                select(func.count()).select_from(Submission).where(Submission.form_date == today())
+        ).scalar_one() >= st.global_daily_limit:
+            return render(request, "message.html", 429, title="今日線上填寫已額滿",
+                          msg="很抱歉，今日線上填寫的份數已達上限，暫時無法受理。請直接聯絡診所，由工作人員協助您。")
+        failed = (lambda: None) if exempt else (lambda: fl.fail(ip))
         if raw.get("website"):  # honeypot：假裝成功，但算一次失敗
-            fl.fail(ip)
+            failed()
             return redirect("/thanks")
         values = {k: raw.get(k, "") for k in raw.keys() if k != "referral"}
         values["referral"] = raw.getlist("referral")
         if st.turnstile_enforced and not await request.app.state.turnstile_verify(
                 st, raw.get("cf-turnstile-response", ""), ip):  # fail closed
-            fl.fail(ip)
+            failed()
             return render(request, "form.html", 400, **form_ctx(values, {"_": "人機驗證失敗，請重新整理後再試"}))
         iph = vault.blind("ip", ip)
-        saved_today = db.execute(select(func.count()).select_from(Submission).where(
-            Submission.ip_hash == iph, Submission.created_at >= day_start_utc())).scalar_one()
-        if st.daily_limit > 0 and saved_today >= st.daily_limit:
-            return render(request, "message.html", 429, title="今日送出次數已達上限",
-                          msg="此網路今日已送出多份資料，請洽櫃台人員協助。")
-        if st.rate_limit_max > 0:
+        if not exempt and st.daily_limit > 0:
+            saved_today = db.execute(select(func.count()).select_from(Submission).where(
+                Submission.ip_hash == iph, Submission.created_at >= day_start_utc())).scalar_one()
+            if saved_today >= st.daily_limit:
+                return render(request, "message.html", 429, title="今日送出次數已達上限",
+                              msg="此網路今日已送出多份資料，請洽櫃台人員協助。")
+        if not exempt and st.rate_limit_max > 0:
             recent = db.execute(select(func.count()).select_from(Submission).where(
                 Submission.ip_hash == iph,
                 Submission.created_at >= utcnow() - timedelta(seconds=st.rate_limit_window))).scalar_one()
@@ -181,12 +205,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return render(request, "message.html", 429, title="送出太頻繁",
                               msg="您送出的次數過多，請稍後再試，或洽櫃台人員協助。")
         if not raw.get("consent"):
-            fl.fail(ip)
+            failed()
             return render(request, "form.html", 400,
                           **form_ctx(values, {"consent": "須勾選同意個資蒐集告知才能送出"}))
         data, errors = schema.validate(values, today())
         if errors:
-            fl.fail(ip)
+            failed()
             return render(request, "form.html", 400, **form_ctx(values, errors))
         name = data.pop("name")
         db.add(Submission(created_at=now_tpe().astimezone(timezone.utc).replace(tzinfo=None),

@@ -34,9 +34,13 @@ cp .env.example .env && set -a && . ./.env && set +a
 | TRUST_PROXY | 1：來源 IP 取 `CF-Connecting-IP`（production 必須為 1） | 0 |
 | TURNSTILE_REQUIRED | production 預設 true；dev 預設 false | — |
 | TURNSTILE_SITE_KEY / TURNSTILE_SECRET_KEY | Cloudflare Turnstile 金鑰 | 空 |
-| DAILY_LIMIT | 每 IP 每個臺北日曆日（Asia/Taipei）最多**成功儲存**幾份；0 = 不限 | 5 |
-| FORM_FAIL_MAX / FORM_FAIL_WINDOW | 公開表單**失敗**的 POST（驗證錯誤、Turnstile、honeypot）：每 IP 視窗（秒）內達此數即暫時封鎖 | 30 / 3600 |
-| RATE_LIMIT_MAX / RATE_LIMIT_WINDOW | 選用：短時間窗內成功儲存上限；0 = 停用 | 0 / 600 |
+| GLOBAL_DAILY_LIMIT | 全站每個臺北日曆日成功儲存總數上限；超過後**非豁免 IP** 當天不再受理（顯示請聯絡診所）；0 = 停用 | 1000 |
+| IP_ALLOWLIST | 逗號分隔的 IP／CIDR（IPv4／IPv6）；豁免全站每日上限與失敗封鎖；格式錯誤會拒絕啟動 | 空 |
+| AUTO_ALLOW_SERVER_IP | 自動把「伺服器自己的公開 IP」視同白名單（診所 Wi-Fi 與伺服器同一個對外 IP） | production true／其餘 false |
+| SERVER_IP_REFRESH | 重新查詢伺服器公開 IP 的間隔（秒） | 300 |
+| FORM_FAIL_MAX / FORM_FAIL_WINDOW | 公開表單**失敗**的 POST（驗證錯誤、Turnstile、honeypot）：每 IP 視窗（秒）內達此數即暫時封鎖（豁免 IP 不受限） | 30 / 3600 |
+| DAILY_LIMIT | 選用：每 IP 每個臺北日曆日成功儲存上限；0 = 停用。診所共用 IP，**建議維持 0** | 0 |
+| RATE_LIMIT_MAX / RATE_LIMIT_WINDOW | 選用：每 IP 短時間窗內成功儲存上限；0 = 停用 | 0 / 600 |
 | LOGIN_MAX_FAILURES | 員工登入：同帳號、同 IP 失敗幾次後鎖定 | 20 |
 | LOGIN_LOCK_MINUTES | 鎖定分鐘數 | 15 |
 | BACKUP_ENABLED / BACKUP_DIR / BACKUP_KEEP | 每日 SQLite 備份（production 預設開） | 0 / ./data/backups / 14 |
@@ -51,8 +55,17 @@ cp .env.example .env && set -a && . ./.env && set +a
 - **登入**：依帳號與依 IP 各自計失敗，達 20 次（`LOGIN_MAX_FAILURES`）鎖 15 分鐘（帳號不存在也一樣）；鎖定到期後若再失敗會再鎖，持續暴力破解約每 15 分鐘只能試 1 次；
   session 存伺服器端，閒置 30 分鐘、絕對 12 小時；登入換新 session、登出即作廢；
   Cookie：Secure（production）、HttpOnly、SameSite=Strict、Path=/intake；登入表單有簽章 token；POST 皆需 CSRF token。
-- **公開端**：只有送出；honeypot、Turnstile（production 強制，驗證失敗拒絕送出）。每 IP 每個臺北日曆日最多 5 份**成功儲存**的送出；
-  失敗的送出（驗證錯誤、Turnstile 重試）**不計入**額度，只受寬鬆的失敗限制（每 IP 每小時 30 次）。
+- **公開端**：只有送出；honeypot、Turnstile（production 強制，驗證失敗拒絕送出）。
+  - 只有「成功儲存」的送出才計入額度；失敗的送出（驗證錯誤、Turnstile 重試）**不計入任何額度**。
+  - **全站每日上限**（預設 1000，臺北 0 點重置）：當天成功儲存總數達上限後，非豁免 IP 不再受理並顯示「請聯絡診所」。
+  - **失敗限制**：同一 IP 每小時約 30 次失敗 POST 才暫時封鎖。
+  - **豁免 IP**（`IP_ALLOWLIST` 與自動偵測的同網路 IP）不受全站上限與失敗封鎖限制；豁免者成功儲存的份數仍計入全站總數。
+  - 沒有每 IP 每日上限（`DAILY_LIMIT` 預設 0）。
+- **同一個網路的自動偵測**：背景執行緒啟動時與每 `SERVER_IP_REFRESH` 秒（預設 300）向
+  `https://www.cloudflare.com/cdn-cgi/trace`（備援 `https://1.1.1.1/cdn-cgi/trace`；IPv6 備援 `https://[2606:4700:4700::1111]/cdn-cgi/trace`）
+  查詢伺服器自己的公開 IPv4（讀 `ip=` 行，強制走 IPv4），並嘗試 IPv6（取 /64 前綴）。來源 `CF-Connecting-IP` 等於該 IPv4、或在該 IPv6 /64 內即視同白名單。
+  查詢逾時 5 秒、在背景執行，不影響請求；失敗保留最後一次成功值；**從未成功就沒有自動白名單**；只接受全球可路由的單播位址（私有／迴路／組播／保留位址拒絕）。
+  容器預設 Docker bridge 網路沒有 IPv6 出口，只會偵測到 IPv4；若診所之後有 IPv6，需為 compose 網路啟用 IPv6 才能偵測 /64。
 - **標頭**：CSP（允許 challenges.cloudflare.com 的 script／frame／connect）、HSTS、X-Frame-Options DENY、nosniff、
   Referrer-Policy no-referrer、Permissions-Policy；全部動態頁面 `Cache-Control: no-store`；無 /docs、/openapi.json；請求 body ≤64KB。
 - **稽核**：登入成功／失敗／鎖定、登出、查看單筆、列印、匯出、指派、處理狀態、新增帳號；管理員在「存取紀錄」頁查看。

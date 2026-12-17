@@ -28,14 +28,20 @@ def test_defaults_from_env(monkeypatch):
             monkeypatch.delenv(k)
     st = Settings.from_env()
     assert (st.login_max_failures, st.login_lock_minutes) == (20, 15)
-    assert (st.daily_limit, st.rate_limit_max) == (5, 0)          # 短時間窗預設停用
+    assert (st.daily_limit, st.rate_limit_max) == (0, 0)          # 每 IP 每日／短時間窗預設停用
+    assert (st.global_daily_limit, st.ip_allowlist) == (1000, "")
+    assert st.auto_allow_enabled is False                         # dev 預設關；production 預設開（見 test_global_limit）
     assert (st.form_fail_max, st.form_fail_window) == (30, 3600)
     monkeypatch.setenv("INTAKE_LOGIN_MAX_FAILURES", "7")
     monkeypatch.setenv("INTAKE_FORM_FAIL_MAX", "11")
     monkeypatch.setenv("INTAKE_FORM_FAIL_WINDOW", "99")
     monkeypatch.setenv("INTAKE_DAILY_LIMIT", "3")
+    monkeypatch.setenv("INTAKE_GLOBAL_DAILY_LIMIT", "42")
+    monkeypatch.setenv("INTAKE_IP_ALLOWLIST", "203.0.113.5, 10.0.0.0/8")
+    monkeypatch.setenv("INTAKE_AUTO_ALLOW_SERVER_IP", "1")
     st = Settings.from_env()
     assert (st.login_max_failures, st.form_fail_max, st.form_fail_window, st.daily_limit) == (7, 11, 99, 3)
+    assert (st.global_daily_limit, st.ip_allowlist, st.auto_allow_enabled) == (42, "203.0.113.5, 10.0.0.0/8", True)
 
 
 # ------------------------------------------------------------------ 員工登入
@@ -116,12 +122,12 @@ def test_ten_invalid_submissions_do_not_block_then_success(tmp_path):
     assert count(app) == 1
 
 
-def test_failures_do_not_consume_daily_quota(tmp_path):
-    app = make_app(tmp_path, trust_proxy=True)
+def test_failures_do_not_consume_quota(tmp_path):
+    app = make_app(tmp_path, trust_proxy=True, global_daily_limit=5)
     c = client(app, "198.51.100.2")
     for _ in range(12):
         submit(c, mobile="123")
-    assert [submit(c).status_code for _ in range(6)] == [303] * 5 + [429]   # 5 份成功後第 6 份才擋
+    assert [submit(c).status_code for _ in range(6)] == [303] * 5 + [429]   # 失敗不吃額度；第 6 份成功才碰到全站上限
     assert count(app) == 5
 
 
@@ -139,18 +145,15 @@ def test_turnstile_retries_do_not_block(tmp_path):
     assert submit(c, "/intake", **{"cf-turnstile-response": "good"}).status_code == 303
 
 
-def test_sixth_success_same_ip_blocked_other_ip_ok(tmp_path):
+def test_no_per_ip_daily_limit_by_default(tmp_path):
     app = make_app(tmp_path, trust_proxy=True)
-    a, b = client(app, "198.51.100.4"), client(app, "198.51.100.5")
-    assert [submit(a).status_code for _ in range(5)] == [303] * 5       # 同一 IP 幾分鐘內連續 5 次成功，都不會被短時間窗擋
-    r = submit(a)
-    assert r.status_code == 429 and "今日" in r.text
-    assert submit(b).status_code == 303
-    assert count(app) == 6
+    a = client(app, "198.51.100.4")
+    assert [submit(a).status_code for _ in range(8)] == [303] * 8          # 同一 IP 幾分鐘內成功 8 份都可以
+    assert count(app) == 8
 
 
-def test_daily_quota_resets_on_taipei_calendar_day(tmp_path):
-    app = make_app(tmp_path, trust_proxy=True)
+def test_global_quota_resets_on_taipei_calendar_day(tmp_path):
+    app = make_app(tmp_path, trust_proxy=True, global_daily_limit=5)
     c = client(app, "198.51.100.6")
     app.state.clock = lambda: datetime(2026, 12, 17, 23, 50, tzinfo=TZ)        # 臺北 23:50 = UTC 15:50
     assert [submit(c).status_code for _ in range(5)] == [303] * 5
@@ -158,7 +161,7 @@ def test_daily_quota_resets_on_taipei_calendar_day(tmp_path):
     app.state.clock = lambda: datetime(2026, 12, 17, 23, 59, 59, tzinfo=TZ)
     assert submit(c).status_code == 429                                        # 同一個臺北日仍擋
     app.state.clock = lambda: datetime(2026, 12, 18, 0, 0, 1, tzinfo=TZ)       # 臺北隔天 00:00:01（UTC 還是 12/17 16:00）
-    assert [submit(c).status_code for _ in range(5)] == [303] * 5              # 重置：又 5 份
+    assert [submit(c).status_code for _ in range(5)] == [303] * 5              # 重置
     assert submit(c).status_code == 429
     with app.state.sf() as db:
         days = sorted({s.form_date.isoformat() for s in db.query(Submission)})

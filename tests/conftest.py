@@ -25,7 +25,7 @@ def prod_settings(tmp_path, **kw):
     base = dict(env="production", database_url=f"sqlite:///{tmp_path}/p.db", secret_key="s" * 40,
                 encryption_key=Fernet.generate_key().decode(), hmac_key="h" * 40, trust_proxy=True,
                 base_path="/intake", public_url="https://cheerpsies.com/intake/",
-                turnstile_required=False, rate_limit_max=1000, daily_limit=1000)
+                turnstile_required=False, rate_limit_max=0, daily_limit=0, auto_allow_server_ip=False)
     base.update(kw)
     return Settings(**base)
 

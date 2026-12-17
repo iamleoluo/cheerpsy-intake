@@ -31,10 +31,14 @@ class Settings:
     clinic_name: str = "慈恩心理治療所"
     cookie_secure: bool = False
     trust_proxy: bool = False  # True：來源 IP 取 CF-Connecting-IP
-    # 公開表單。只有「成功儲存」的送出才計入 daily_limit（以 Asia/Taipei 日曆日）與選用的短時間窗。
-    daily_limit: int = 5            # 每 IP 每個臺北日曆日最多成功儲存份數
-    rate_limit_max: int = 0         # 選用：短時間窗內成功儲存上限；0 = 停用（預設）
+    # 公開表單。只有「成功儲存」的送出才計入各項額度；失敗／無效的送出不計。
+    global_daily_limit: int = 1000  # 全站每個臺北（Asia/Taipei）日曆日成功儲存總數；超過後非豁免 IP 當天不再受理；0 = 停用
+    daily_limit: int = 0            # 選用：每 IP 每個臺北日曆日成功儲存份數；0 = 停用（預設；診所共用 IP，不建議啟用）
+    rate_limit_max: int = 0         # 選用：每 IP 短時間窗內成功儲存上限；0 = 停用（預設）
     rate_limit_window: int = 600
+    ip_allowlist: str = ""          # 逗號分隔的 IP／CIDR；豁免全站每日上限與失敗封鎖
+    auto_allow_server_ip: bool | None = None  # 自動把「伺服器自己的公開 IP」視同白名單；None → production 為 True
+    server_ip_refresh: int = 300    # 公開 IP 重新查詢間隔（秒）
     form_fail_max: int = 30         # 失敗（驗證錯誤／Turnstile／honeypot）的 POST：每 IP 在視窗內超過此數才暫時封鎖
     form_fail_window: int = 3600
     # 員工登入：同帳號、同 IP 失敗達 login_max_failures 次（login_fail_window 內）即鎖 login_lock_minutes 分鐘
@@ -64,6 +68,15 @@ class Settings:
         return self.turnstile_required
 
     @property
+    def auto_allow_enabled(self) -> bool:
+        return self.production if self.auto_allow_server_ip is None else self.auto_allow_server_ip
+
+    @property
+    def allow_networks(self) -> list:
+        from .netident import parse_networks
+        return parse_networks(self.ip_allowlist)
+
+    @property
     def session_cookie_secure(self) -> bool:
         return self.production or self.cookie_secure
 
@@ -77,6 +90,10 @@ class Settings:
         if self.production:
             self.min_password_len = max(self.min_password_len, 12)
         problems = []
+        try:
+            self.allow_networks
+        except ValueError:
+            problems.append("INTAKE_IP_ALLOWLIST 含有無效的 IP／CIDR")
         if self.production:
             if self.secret_key == DEFAULT_SECRET or len(self.secret_key) < 32:
                 problems.append("INTAKE_SECRET_KEY 缺少、為預設值或少於 32 字元")
@@ -130,6 +147,10 @@ class Settings:
             rate_limit_max=int(e("INTAKE_RATE_LIMIT_MAX", d.rate_limit_max)),
             rate_limit_window=int(e("INTAKE_RATE_LIMIT_WINDOW", d.rate_limit_window)),
             daily_limit=int(e("INTAKE_DAILY_LIMIT", d.daily_limit)),
+            global_daily_limit=int(e("INTAKE_GLOBAL_DAILY_LIMIT", d.global_daily_limit)),
+            ip_allowlist=e("INTAKE_IP_ALLOWLIST", ""),
+            auto_allow_server_ip=None if e("INTAKE_AUTO_ALLOW_SERVER_IP") is None else _b("INTAKE_AUTO_ALLOW_SERVER_IP"),
+            server_ip_refresh=int(e("INTAKE_SERVER_IP_REFRESH", d.server_ip_refresh)),
             form_fail_max=int(e("INTAKE_FORM_FAIL_MAX", d.form_fail_max)),
             form_fail_window=int(e("INTAKE_FORM_FAIL_WINDOW", d.form_fail_window)),
             login_max_failures=int(e("INTAKE_LOGIN_MAX_FAILURES", d.login_max_failures)),
