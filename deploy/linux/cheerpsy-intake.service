@@ -1,0 +1,18 @@
+[Unit]
+Description=Cheerpsy Intake (docker compose)
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=@USER@
+Group=docker
+WorkingDirectory=@REPO_DIR@
+ExecStart=/usr/bin/docker compose -p cheerpsy-intake -f @REPO_DIR@/docker-compose.yml up -d --no-build
+ExecStop=/bin/true
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

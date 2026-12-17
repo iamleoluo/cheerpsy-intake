@@ -6,3 +6,7 @@ __pycache__/
 *.log
 .env.*
 !.env.example
+
+# 機密（務必不要 commit）
+.env.intake.production
+.env.intake.*

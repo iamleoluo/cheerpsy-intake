@@ -6,3 +6,6 @@ __pycache__
 .env*
 *.md
 *.log
+deploy
+docker-compose*.yml
+.git

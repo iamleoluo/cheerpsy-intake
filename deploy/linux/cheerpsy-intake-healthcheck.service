@@ -1,0 +1,14 @@
+[Unit]
+Description=Cheerpsy Intake healthcheck
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+User=@USER@
+Group=docker
+Environment=CHEERPSY_INTAKE_DIR=@REPO_DIR@
+Environment=CHEERPSY_INTAKE_STATE_DIR=/run/cheerpsy-intake-health
+RuntimeDirectory=cheerpsy-intake-health
+RuntimeDirectoryPreserve=yes
+ExecStart=@REPO_DIR@/deploy/linux/cheerpsy-intake-healthcheck.sh

@@ -1,7 +1,7 @@
-# 初診個人資料表（apps/intake）
+# cheerpsy-intake — 初診個人資料表
 
-個案掃 QR code 填初診資料，工作人員登入檢視。**獨立於 Cheerpsy**（apps/api、apps/web）：
-不共用資料庫、帳號、程式碼或路由，也不 import 它們。正式環境掛在 `https://cheerpsies.com/intake`。
+個案掃 QR code 填初診資料，工作人員登入檢視。**獨立於 Cheerpsy 主系統**（本 repo 原為其 `apps/intake`，已拆出並保留歷史）：
+不共用資料庫、帳號、程式碼或路由。正式環境掛在 `https://cheerpsies.com/intake`。
 
 ## 技術
 - FastAPI + Jinja2 伺服器端渲染；JS 只有 `app/static/*.js`（無 inline script，符合 CSP）。
@@ -10,7 +10,6 @@
 
 ## 本機開發
 ```bash
-cd apps/intake
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt   # 缺 ensurepip 時見下方備註
 cp .env.example .env && set -a && . ./.env && set +a
 .venv/bin/python cli.py create-user --username admin --role admin        # 互動輸入密碼
@@ -75,18 +74,18 @@ cp .env.example .env && set -a && . ./.env && set +a
 
 ## 子路徑上線（cheerpsies.com/intake）
 tunnel 轉進來的請求**保留 `/intake` 前綴**；app 同時處理 `/intake` 與 `/intake/`（Next.js 會把 `/intake/` 308 成 `/intake`）。
-1. 準備 `apps/intake/.env.intake.production`（已 gitignore、chmod 600）。必填：`INTAKE_ENV=production`、`INTAKE_BASE_PATH=/intake`、
+1. 準備 repo 根目錄的 `.env.intake.production`（已 gitignore、chmod 600）。必填：`INTAKE_ENV=production`、`INTAKE_BASE_PATH=/intake`、
    `INTAKE_PUBLIC_URL=https://cheerpsies.com/intake/`、`INTAKE_TRUST_PROXY=1`、`INTAKE_DATABASE_URL=sqlite:////data/intake.db`、
    `INTAKE_SECRET_KEY`、`INTAKE_ENCRYPTION_KEY`、`INTAKE_HMAC_KEY`、Turnstile 兩個金鑰。
    產生金鑰：`python -c "from cryptography.fernet import Fernet;print(Fernet.generate_key().decode())"`；其餘用 `secrets.token_urlsafe(48)`。
-2. 啟動（獨立專案 `cheerpsy-intake`，容器 `cheerpsy-intake`，只綁 `127.0.0.1:3101`）：
+2. 啟動（compose 專案名固定 `cheerpsy-intake`、容器 `cheerpsy-intake`、volume `intake_data`＝`cheerpsy-intake_intake_data`、只綁 `127.0.0.1:3101`；這三項不可改，否則資料與 tunnel 路由會斷）：
    ```bash
-   docker compose -p cheerpsy-intake -f apps/intake/docker-compose.intake.yml up -d --build
+   docker compose -p cheerpsy-intake -f docker-compose.yml up -d --build
    ```
    容器以非 root（uid 10001）、唯讀根檔案系統、`cap_drop: ALL` 執行，只有 `/data` 可寫。
 3. 建立管理員：
    ```bash
-   docker compose -p cheerpsy-intake -f apps/intake/docker-compose.intake.yml exec -T intake \
+   docker compose -p cheerpsy-intake -f docker-compose.yml exec -T intake \
      python cli.py create-user --username admin --role admin --password-stdin < 密碼檔
    ```
 4. Cloudflare Tunnel（需自行設定；放在主站 catch-all **之前**）：
@@ -110,10 +109,10 @@ tunnel 轉進來的請求**保留 `/intake` 前綴**；app 同時處理 `/intake
 ## 備份與還原
 - 自動備份在 volume 內 `/data/backups/intake-YYYYmmdd-HHMMSS.db`。這與資料庫在同一個 volume，**請定期複製到主機以外**：
   `docker cp cheerpsy-intake:/data/backups ./intake-backups`（備份檔是加密資料，但仍請妥善保管；**金鑰要另外備份**，沒有金鑰就無法解密）。
-- 立即備份：`docker compose -p cheerpsy-intake -f apps/intake/docker-compose.intake.yml exec -T intake python cli.py backup`
+- 立即備份：`docker compose -p cheerpsy-intake -f docker-compose.yml exec -T intake python cli.py backup`
 - 還原：
   ```bash
-  F="docker compose -p cheerpsy-intake -f apps/intake/docker-compose.intake.yml"
+  F="docker compose -p cheerpsy-intake -f docker-compose.yml"
   $F stop
   $F run --rm --no-deps intake sh -c 'cp /data/backups/intake-XXXX.db /data/intake.db && rm -f /data/intake.db-wal /data/intake.db-shm'
   $F start
@@ -142,3 +141,30 @@ tunnel 轉進來的請求**保留 `/intake` 前綴**；app 同時處理 `/intake
 - 縣市→鄉鎮市區連動，郵遞區號 3 碼自動帶入；資料在 `app/static/regions.json`（22 縣市、371 鄉鎮市區，隨專案提供、無外部 CDN）。
   伺服器端再次驗證縣市／鄉鎮市區／郵遞區號組合（「台」自動視為「臺」）。
 - 手機版：單欄、控制項 ≥44px、輸入字級 16px、正確 inputmode／autocomplete、送出鈕固定於底部。
+
+## 開機自動啟動、健康檢查、自動重啟
+機制與正式環境 Cheerpsy 相同（docker 開機啟用 → systemd 開機 `compose up -d` → timer 每 2 分鐘檢查、連續 3 次失敗就重啟），只管 `cheerpsy-intake`。
+
+| 層 | 內容 |
+|---|---|
+| 容器 | `restart: unless-stopped`；Dockerfile `HEALTHCHECK`（`/healthz`，30 秒一次） |
+| 方案 A（需 sudo，與正式環境一致） | `deploy/linux/` 的 systemd unit／timer 與 `cheerpsy-intake-healthcheck.sh` |
+| 方案 B（免 sudo，已加進 compose） | `autoheal` sidecar（`deploy/autoheal/autoheal.py`） |
+
+**方案 A 安裝（Wei 以有 sudo 的帳號執行；腳本不會自動執行）**
+```bash
+sudo systemctl is-enabled docker            # 應為 enabled
+sudo deploy/linux/install-systemd.sh cheerpsy   # 複製 unit 到 /etc/systemd/system、daemon-reload、enable
+sudo systemctl start cheerpsy-intake.service cheerpsy-intake-healthcheck.timer
+systemctl list-timers cheerpsy-intake-healthcheck.timer
+journalctl -u cheerpsy-intake-healthcheck.service -n 20
+```
+健康檢查腳本先 `compose up -d --no-build` 確保容器存在，再看 `docker inspect` 的 health 狀態；連續 3 次非 healthy 才 `compose restart intake`。
+
+**方案 B（免 sudo）**：`docker compose up -d --build` 會一併建置並啟動 `cheerpsy-intake-autoheal`。
+docker 開機啟用 + `restart: unless-stopped`，所以 sidecar 開機後會自己回來，不需要使用者 systemd／linger。
+- 只作用於「帶 label `cheerpsy.autoheal=intake` **且** compose 專案為 `cheerpsy-intake`」的容器，其他容器（含正式 Cheerpsy）不會被列出或重啟。
+- 只呼叫 Docker API 的「列容器」與「重啟容器」；不建立、不 exec、不刪除。程式只有約 70 行標準函式庫，可自行審閱。
+- sidecar 無網路（`network_mode: none`）、唯讀檔案系統、`cap_drop: ALL`、非 root（需 `DOCKER_GID`，預設 115；請確認 `getent group docker | cut -d: -f3`，不同請寫入 `.env`：`DOCKER_GID=…`）。
+- **取捨**：掛載 `/var/run/docker.sock` 等同授予主機 root 等級的 Docker 控制權；label 過濾是 sidecar 程式的行為，不是 Docker 層級的權限限制。
+  若不接受，可從 `docker-compose.yml` 刪除 `autoheal` 服務，改用方案 A（裝好方案 A 後兩者同時存在也無害）。

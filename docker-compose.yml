@@ -1,0 +1,44 @@
+# 初診表單：獨立 compose 專案（專案名、volume、port 與先前 monorepo 時期完全一致，資料與 tunnel 路由不變）
+#   docker compose up -d --build          （在本 repo 根目錄執行）
+# 專案名固定為 cheerpsy-intake → volume 為 cheerpsy-intake_intake_data
+name: cheerpsy-intake
+services:
+  intake:
+    container_name: cheerpsy-intake
+    build: .
+    restart: unless-stopped
+    env_file: .env.intake.production        # gitignore、chmod 600；內含金鑰
+    ports: ["127.0.0.1:3101:8100"]          # 只綁本機；由 Cloudflare Tunnel 轉進來
+    volumes: [intake_data:/data]
+    read_only: true
+    tmpfs: ["/tmp:size=16m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    mem_limit: 512m
+    labels:
+      cheerpsy.autoheal: "intake"           # autoheal sidecar 只認這個 label（見 deploy/autoheal）
+
+  # 免 sudo 的自動重啟：Docker 本身只會在「程序結束」時重啟，不會處理 unhealthy。
+  # 本 sidecar 只監看帶 label cheerpsy.autoheal=intake 且屬於 compose 專案 cheerpsy-intake 的容器。
+  # 注意：掛載 docker.sock 等同主機 root 權限，詳見 README「開機自動啟動與健康檢查」。
+  autoheal:
+    build: ./deploy/autoheal
+    container_name: cheerpsy-intake-autoheal
+    restart: unless-stopped
+    depends_on: [intake]
+    group_add: ["${DOCKER_GID:-115}"]       # 主機 docker 群組 GID：getent group docker | cut -d: -f3
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]
+    environment:
+      AUTOHEAL_LABEL: "cheerpsy.autoheal=intake"
+      AUTOHEAL_PROJECT: "cheerpsy-intake"
+      AUTOHEAL_INTERVAL: "30"
+      AUTOHEAL_FAILS: "3"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 32
+    mem_limit: 64m
+    network_mode: none
+volumes:
+  intake_data:
