@@ -31,11 +31,15 @@ class Settings:
     clinic_name: str = "慈恩心理治療所"
     cookie_secure: bool = False
     trust_proxy: bool = False  # True：來源 IP 取 CF-Connecting-IP
-    rate_limit_max: int = 5
+    # 公開表單。只有「成功儲存」的送出才計入 daily_limit（以 Asia/Taipei 日曆日）與選用的短時間窗。
+    daily_limit: int = 5            # 每 IP 每個臺北日曆日最多成功儲存份數
+    rate_limit_max: int = 0         # 選用：短時間窗內成功儲存上限；0 = 停用（預設）
     rate_limit_window: int = 600
-    daily_limit: int = 20
-    login_fail_account: int = 5     # 同帳號失敗幾次後開始鎖定（之後指數退避，上限 60 分鐘）
-    login_fail_ip: int = 20         # 同 IP
+    form_fail_max: int = 30         # 失敗（驗證錯誤／Turnstile／honeypot）的 POST：每 IP 在視窗內超過此數才暫時封鎖
+    form_fail_window: int = 3600
+    # 員工登入：同帳號、同 IP 失敗達 login_max_failures 次（login_fail_window 內）即鎖 login_lock_minutes 分鐘
+    login_max_failures: int = 20
+    login_lock_minutes: int = 15
     login_fail_window: int = 3600
     turnstile_required: bool | None = None  # None → production 為 True、其餘 False
     turnstile_site_key: str = ""
@@ -126,6 +130,10 @@ class Settings:
             rate_limit_max=int(e("INTAKE_RATE_LIMIT_MAX", d.rate_limit_max)),
             rate_limit_window=int(e("INTAKE_RATE_LIMIT_WINDOW", d.rate_limit_window)),
             daily_limit=int(e("INTAKE_DAILY_LIMIT", d.daily_limit)),
+            form_fail_max=int(e("INTAKE_FORM_FAIL_MAX", d.form_fail_max)),
+            form_fail_window=int(e("INTAKE_FORM_FAIL_WINDOW", d.form_fail_window)),
+            login_max_failures=int(e("INTAKE_LOGIN_MAX_FAILURES", d.login_max_failures)),
+            login_lock_minutes=int(e("INTAKE_LOGIN_LOCK_MINUTES", d.login_lock_minutes)),
             turnstile_required=None if tr is None else tr.strip().lower() in ("1", "true", "yes", "on"),
             turnstile_site_key=e("INTAKE_TURNSTILE_SITE_KEY", ""),
             turnstile_secret_key=e("INTAKE_TURNSTILE_SECRET_KEY", ""),

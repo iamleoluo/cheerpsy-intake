@@ -29,22 +29,31 @@ def token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-class RateLimiter:
-    """依 key（IP）的滑動視窗限制；行程內記憶體（單一 worker）。"""
+class FailureLimiter:
+    """只計「失敗」的滑動視窗（行程內記憶體，重啟歸零）。
+
+    blocked(key)：目前失敗數是否已達上限（只檢查、不計數）；fail(key)：記一次失敗。
+    被封鎖期間的請求不再計數，所以封鎖會在視窗過後自然解除。
+    """
 
     def __init__(self, max_hits: int, window: int):
         self.max, self.window = max_hits, window
         self._hits: dict[str, deque] = defaultdict(deque)
 
-    def allow(self, key: str) -> bool:
+    def _prune(self, key: str, now: float) -> deque:
+        q = self._hits[key]
+        while q and now - q[0] > self.window:
+            q.popleft()
+        return q
+
+    def blocked(self, key: str) -> bool:
+        if self.max <= 0:
+            return False
+        return len(self._prune(key, time.monotonic())) >= self.max
+
+    def fail(self, key: str) -> None:
         now = time.monotonic()
         if len(self._hits) > 5000:  # 清掉過期 key，避免記憶體成長
             for k in [k for k, q in self._hits.items() if not q or now - q[-1] > self.window]:
                 del self._hits[k]
-        q = self._hits[key]
-        while q and now - q[0] > self.window:
-            q.popleft()
-        if len(q) >= self.max:
-            return False
-        q.append(now)
-        return True
+        self._prune(key, now).append(now)

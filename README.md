@@ -34,8 +34,11 @@ cp .env.example .env && set -a && . ./.env && set +a
 | TRUST_PROXY | 1：來源 IP 取 `CF-Connecting-IP`（production 必須為 1） | 0 |
 | TURNSTILE_REQUIRED | production 預設 true；dev 預設 false | — |
 | TURNSTILE_SITE_KEY / TURNSTILE_SECRET_KEY | Cloudflare Turnstile 金鑰 | 空 |
-| RATE_LIMIT_MAX / RATE_LIMIT_WINDOW | 每 IP 短時間送出上限（次／秒） | 5 / 600 |
-| DAILY_LIMIT | 每 IP 每 24 小時送出上限 | 20 |
+| DAILY_LIMIT | 每 IP 每個臺北日曆日（Asia/Taipei）最多**成功儲存**幾份；0 = 不限 | 5 |
+| FORM_FAIL_MAX / FORM_FAIL_WINDOW | 公開表單**失敗**的 POST（驗證錯誤、Turnstile、honeypot）：每 IP 視窗（秒）內達此數即暫時封鎖 | 30 / 3600 |
+| RATE_LIMIT_MAX / RATE_LIMIT_WINDOW | 選用：短時間窗內成功儲存上限；0 = 停用 | 0 / 600 |
+| LOGIN_MAX_FAILURES | 員工登入：同帳號、同 IP 失敗幾次後鎖定 | 20 |
+| LOGIN_LOCK_MINUTES | 鎖定分鐘數 | 15 |
 | BACKUP_ENABLED / BACKUP_DIR / BACKUP_KEEP | 每日 SQLite 備份（production 預設開） | 0 / ./data/backups / 14 |
 | CLINIC_NAME | 表單抬頭 | 慈恩心理治療所 |
 
@@ -45,10 +48,11 @@ cp .env.example .env && set -a && . ./.env && set +a
 ## 安全措施摘要
 - **加密儲存**：身分證號、出生日期、電話／手機、地址、e-mail、緊急通知人、主訴等整包以 Fernet 加密（`payload_enc`）；
   姓名與填表日期為明文以便搜尋。手機、身分證另存 HMAC blind index，搜尋為**完整比對**（手機 10 碼／完整證號；姓名可部分比對）。
-- **登入**：依帳號與依 IP 失敗退避鎖定（帳號 5 次、IP 20 次後鎖 5→10→20→40→60 分鐘，帳號不存在也一樣）；
+- **登入**：依帳號與依 IP 各自計失敗，達 20 次（`LOGIN_MAX_FAILURES`）鎖 15 分鐘（帳號不存在也一樣）；鎖定到期後若再失敗會再鎖，持續暴力破解約每 15 分鐘只能試 1 次；
   session 存伺服器端，閒置 30 分鐘、絕對 12 小時；登入換新 session、登出即作廢；
   Cookie：Secure（production）、HttpOnly、SameSite=Strict、Path=/intake；登入表單有簽章 token；POST 皆需 CSRF token。
-- **公開端**：只有送出；honeypot、每 IP 頻率限制＋每日上限、Turnstile（production 強制，驗證失敗拒絕送出）。
+- **公開端**：只有送出；honeypot、Turnstile（production 強制，驗證失敗拒絕送出）。每 IP 每個臺北日曆日最多 5 份**成功儲存**的送出；
+  失敗的送出（驗證錯誤、Turnstile 重試）**不計入**額度，只受寬鬆的失敗限制（每 IP 每小時 30 次）。
 - **標頭**：CSP（允許 challenges.cloudflare.com 的 script／frame／connect）、HSTS、X-Frame-Options DENY、nosniff、
   Referrer-Policy no-referrer、Permissions-Policy；全部動態頁面 `Cache-Control: no-store`；無 /docs、/openapi.json；請求 body ≤64KB。
 - **稽核**：登入成功／失敗／鎖定、登出、查看單筆、列印、匯出、指派、處理狀態、新增帳號；管理員在「存取紀錄」頁查看。

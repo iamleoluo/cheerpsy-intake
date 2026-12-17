@@ -13,7 +13,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from itsdangerous import BadSignature, URLSafeTimedSerializer
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -24,7 +24,7 @@ from .crypto import Vault
 from .db import make_session_factory, sqlite_path
 from .middleware import BodyLimit, SecurityHeaders
 from .models import ROLE_LABELS, ROLES, AccessLog, AuthSession, LoginAttempt, Submission, User, utcnow
-from .security import RateLimiter, hash_password, new_token, token_hash, verify_password
+from .security import FailureLimiter, hash_password, new_token, token_hash, verify_password
 
 BASE = Path(__file__).parent
 TZ = timezone(timedelta(hours=8))
@@ -52,9 +52,13 @@ class Rec:
         return getattr(self._s, k)
 
 
-def lock_delay_minutes(n: int, threshold: int) -> int:
-    """失敗 n 次、門檻 threshold：之後鎖 5、10、20、40、60（上限）分鐘。"""
-    return min(5 * 2 ** (n - threshold), 60) if n >= threshold else 0
+def is_over_threshold(failure_times: list, threshold: int, lock_minutes: int, now) -> bool:
+    """失敗達門檻後鎖 lock_minutes 分鐘（從最近一次失敗起算）。
+
+    失敗次數以 login_fail_window 內為準，所以鎖定到期後若又失敗，會再鎖一次（約每 lock_minutes 只能再試一次），
+    持續暴力破解的速度被壓到很低；正確登入則重置帳號的失敗計數。
+    """
+    return threshold > 0 and len(failure_times) >= threshold and now < failure_times[-1] + timedelta(minutes=lock_minutes)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -66,7 +70,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.sf = make_session_factory(st.database_url)
     enc_key, mac_key = st.derived_keys()
     vault = app.state.vault = Vault(enc_key, mac_key)
-    app.state.submit_limiter = RateLimiter(st.rate_limit_max, st.rate_limit_window)
+    app.state.form_fail_limiter = FailureLimiter(st.form_fail_max, st.form_fail_window)
+    app.state.clock = lambda: datetime.now(TZ)  # 測試可替換（Asia/Taipei）
     app.state.login_serializer = URLSafeTimedSerializer(st.secret_key, salt="intake-login-form")
     app.state.turnstile_verify = verify_turnstile  # 測試可替換
     dbp = sqlite_path(st.database_url)
@@ -98,8 +103,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 pass
         return request.client.host if request.client else "unknown"
 
+    def now_tpe(request: Request | None = None) -> datetime:
+        return app.state.clock()
+
     def today() -> date:
-        return datetime.now(TZ).date()
+        return now_tpe().date()
+
+    def day_start_utc() -> datetime:
+        """今天（Asia/Taipei）0 點，換算成 UTC naive（資料庫存 UTC naive）。"""
+        n = now_tpe()
+        return datetime(n.year, n.month, n.day, tzinfo=TZ).astimezone(timezone.utc).replace(tzinfo=None)
 
     def render(request, name, _code=200, **ctx):
         return tpl.TemplateResponse(request, name, ctx, status_code=_code)
@@ -134,33 +147,50 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @router.post("/submit", response_class=HTMLResponse)
     async def submit(request: Request, db: Session = Depends(get_db)):
+        """限制策略：
+        - 失敗的送出（驗證錯誤、Turnstile、honeypot）不計入每日額度，只進寬鬆的「失敗」限制（預設每 IP 每小時 30 次）。
+        - 每日額度只算「成功儲存」的份數（Asia/Taipei 日曆日）；選用的短時間窗同樣只算成功儲存。
+        - 額度檢查到寫入之間沒有 await，單一事件迴圈內不會被並發送出穿過。
+        """
         ip = client_ip(request)
         raw = await request.form()
-        if not request.app.state.submit_limiter.allow(ip):
-            return render(request, "message.html", 429, title="送出太頻繁",
-                          msg="您送出的次數過多，請稍後再試，或洽櫃台人員協助。")
-        if raw.get("website"):  # honeypot：假裝成功
+        fl = request.app.state.form_fail_limiter
+        if fl.blocked(ip):  # 被封鎖期間的請求不再計失敗，封鎖會自然到期
+            return render(request, "message.html", 429, title="操作過於頻繁",
+                          msg="您的失敗送出次數過多，請稍後再試，或洽櫃台人員協助。")
+        if raw.get("website"):  # honeypot：假裝成功，但算一次失敗
+            fl.fail(ip)
             return redirect("/thanks")
         values = {k: raw.get(k, "") for k in raw.keys() if k != "referral"}
         values["referral"] = raw.getlist("referral")
         if st.turnstile_enforced and not await request.app.state.turnstile_verify(
                 st, raw.get("cf-turnstile-response", ""), ip):  # fail closed
+            fl.fail(ip)
             return render(request, "form.html", 400, **form_ctx(values, {"_": "人機驗證失敗，請重新整理後再試"}))
         iph = vault.blind("ip", ip)
-        since = utcnow() - timedelta(days=1)
-        n = db.execute(select(Submission.id).where(Submission.ip_hash == iph,
-                                                   Submission.created_at >= since)).all()
-        if len(n) >= st.daily_limit:
+        saved_today = db.execute(select(func.count()).select_from(Submission).where(
+            Submission.ip_hash == iph, Submission.created_at >= day_start_utc())).scalar_one()
+        if st.daily_limit > 0 and saved_today >= st.daily_limit:
             return render(request, "message.html", 429, title="今日送出次數已達上限",
-                          msg="請洽櫃台人員協助。")
+                          msg="此網路今日已送出多份資料，請洽櫃台人員協助。")
+        if st.rate_limit_max > 0:
+            recent = db.execute(select(func.count()).select_from(Submission).where(
+                Submission.ip_hash == iph,
+                Submission.created_at >= utcnow() - timedelta(seconds=st.rate_limit_window))).scalar_one()
+            if recent >= st.rate_limit_max:
+                return render(request, "message.html", 429, title="送出太頻繁",
+                              msg="您送出的次數過多，請稍後再試，或洽櫃台人員協助。")
         if not raw.get("consent"):
+            fl.fail(ip)
             return render(request, "form.html", 400,
                           **form_ctx(values, {"consent": "須勾選同意個資蒐集告知才能送出"}))
         data, errors = schema.validate(values, today())
         if errors:
+            fl.fail(ip)
             return render(request, "form.html", 400, **form_ctx(values, errors))
         name = data.pop("name")
-        db.add(Submission(form_date=today(), name=name, payload_enc=vault.encrypt(data),
+        db.add(Submission(created_at=now_tpe().astimezone(timezone.utc).replace(tzinfo=None),
+                          form_date=today(), name=name, payload_enc=vault.encrypt(data),
                           mobile_idx=vault.blind("mobile", data["mobile"]),
                           id_idx=vault.blind("id", data["id_number"]), ip_hash=iph,
                           consent_at=utcnow()))
@@ -274,11 +304,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                              .order_by(LoginAttempt.at.desc()).limit(1)).scalar_one_or_none()
         acct = failures(db, LoginAttempt.username, username, max(start, last_ok) if last_ok else start)
         ipf = failures(db, LoginAttempt.ip, ip, start)
-        for fl, th in ((acct, st.login_fail_account), (ipf, st.login_fail_ip)):
-            d = lock_delay_minutes(len(fl), th)
-            if d and now < fl[-1] + timedelta(minutes=d):
-                return True
-        return False
+        return any(is_over_threshold(fl, st.login_max_failures, st.login_lock_minutes, now)
+                   for fl in (acct, ipf))
 
     @router.post("/staff/login")
     def login(request: Request, username: str = Form(""), password: str = Form(""), lt: str = Form(""),

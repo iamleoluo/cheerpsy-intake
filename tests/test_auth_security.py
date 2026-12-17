@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.config import ConfigError, Settings
-from app.main import create_app, lock_delay_minutes
+from app.main import create_app, is_over_threshold
 from app.models import AccessLog, AuthSession, LoginAttempt, Submission, utcnow
 from tests.conftest import (PW, VALID, bad_login, csrf_of, login, make_app, prod_settings, seed_users,
                             submit)
@@ -18,31 +18,39 @@ def shift_attempts(app, minutes):
         db.commit()
 
 
-def test_lock_delay_curve():
-    assert [lock_delay_minutes(n, 5) for n in (4, 5, 6, 7, 8, 9, 20)] == [0, 5, 10, 20, 40, 60, 60]
+def test_lock_policy_function():
+    now = utcnow()
+    fails = [now - timedelta(minutes=1)] * 20
+    assert is_over_threshold(fails[:19], 20, 15, now) is False        # 19 次還沒鎖
+    assert is_over_threshold(fails, 20, 15, now) is True              # 20 次鎖
+    assert is_over_threshold(fails, 20, 15, now + timedelta(minutes=15)) is False   # 鎖 15 分鐘後解除
+    assert is_over_threshold([], 20, 15, now) is False
 
 
-def test_account_lockout_and_unlock(app):
-    c = TestClient(app, follow_redirects=False)
+def test_account_lockout_and_unlock(tmp_path):
+    app = make_app(tmp_path, login_max_failures=5, trust_proxy=True)
+    c = TestClient(app, follow_redirects=False, headers={"CF-Connecting-IP": "203.0.113.1"})
     assert [bad_login(c, "clerk").status_code for _ in range(5)] == [401] * 5
     r = c.post("/staff/login", data={"username": "clerk", "password": PW,
                                      "lt": __import__("tests.conftest", fromlist=["get_lt"]).get_lt(c)})
     assert r.status_code == 429                      # 帳號鎖定中：即使密碼正確也拒絕
-    login(app, "admin")                              # 其他帳號不受影響
-    shift_attempts(app, 10)                          # 鎖定 5 分鐘後解除
-    login(app, "clerk")
+    login(app, "admin", headers={"CF-Connecting-IP": "203.0.113.2"})   # 其他帳號（其他 IP）不受影響
+    shift_attempts(app, 20)                          # 鎖定 15 分鐘後解除
+    login(app, "clerk", headers={"CF-Connecting-IP": "203.0.113.3"})
 
 
-def test_unknown_username_also_locked_and_generic_message(app):
-    c = TestClient(app, follow_redirects=False)
+def test_unknown_username_also_locked_and_generic_message(tmp_path):
+    app = make_app(tmp_path, login_max_failures=5, trust_proxy=True)
+    c = TestClient(app, follow_redirects=False, headers={"CF-Connecting-IP": "203.0.113.1"})
     msgs = {bad_login(c, "nobody").text.count("帳號或密碼錯誤") for _ in range(5)}
     assert msgs == {1}
     assert bad_login(c, "nobody").status_code == 429
-    assert bad_login(c, "clerk").text.count("帳號或密碼錯誤") == 1  # 與帳號存在與否無關的相同訊息
+    c2 = TestClient(app, follow_redirects=False, headers={"CF-Connecting-IP": "203.0.113.2"})
+    assert bad_login(c2, "clerk").text.count("帳號或密碼錯誤") == 1  # 與帳號存在與否無關的相同訊息
 
 
 def test_ip_lockout_independent_of_account(tmp_path):
-    app = make_app(tmp_path, trust_proxy=True, login_fail_ip=3, login_fail_account=100)
+    app = make_app(tmp_path, trust_proxy=True, login_max_failures=3)
     a = TestClient(app, follow_redirects=False, headers={"CF-Connecting-IP": "203.0.113.5"})
     b = TestClient(app, follow_redirects=False, headers={"CF-Connecting-IP": "203.0.113.6"})
     for u in ("x1", "x2", "x3"):
