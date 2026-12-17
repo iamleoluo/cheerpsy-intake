@@ -143,15 +143,15 @@ tunnel 轉進來的請求**保留 `/intake` 前綴**；app 同時處理 `/intake
 - 手機版：單欄、控制項 ≥44px、輸入字級 16px、正確 inputmode／autocomplete、送出鈕固定於底部。
 
 ## 開機自動啟動、健康檢查、自動重啟
-機制與正式環境 Cheerpsy 相同（docker 開機啟用 → systemd 開機 `compose up -d` → timer 每 2 分鐘檢查、連續 3 次失敗就重啟），只管 `cheerpsy-intake`。
+開機自動啟動、健康檢查與「不健康自動重啟」全部由主機的 systemd 負責（不再使用 autoheal sidecar，compose 內只有 `intake` 一個服務）。
 
 | 層 | 內容 |
 |---|---|
 | 容器 | `restart: unless-stopped`；Dockerfile `HEALTHCHECK`（`/healthz`，30 秒一次） |
-| 方案 A（需 sudo，與正式環境一致） | `deploy/linux/` 的 systemd unit／timer 與 `cheerpsy-intake-healthcheck.sh` |
-| 方案 B（免 sudo，已加進 compose） | `autoheal` sidecar（`deploy/autoheal/autoheal.py`） |
+| 開機啟動 | `cheerpsy-intake.service`（開機 `compose up -d`） |
+| 健康檢查與自動重啟 | `cheerpsy-intake-healthcheck.timer` 每 2 分鐘觸發 `cheerpsy-intake-healthcheck.service`（`deploy/linux/cheerpsy-intake-healthcheck.sh`）；連續 3 次非 healthy 才 `compose restart intake` |
 
-**方案 A 安裝（Wei 以有 sudo 的帳號執行；腳本不會自動執行）**
+**安裝（Wei 以有 sudo 的帳號執行；腳本不會自動執行）**
 ```bash
 sudo systemctl is-enabled docker            # 應為 enabled
 sudo deploy/linux/install-systemd.sh cheerpsy   # 複製 unit 到 /etc/systemd/system、daemon-reload、enable
@@ -159,12 +159,4 @@ sudo systemctl start cheerpsy-intake.service cheerpsy-intake-healthcheck.timer
 systemctl list-timers cheerpsy-intake-healthcheck.timer
 journalctl -u cheerpsy-intake-healthcheck.service -n 20
 ```
-健康檢查腳本先 `compose up -d --no-build` 確保容器存在，再看 `docker inspect` 的 health 狀態；連續 3 次非 healthy 才 `compose restart intake`。
-
-**方案 B（免 sudo）**：`docker compose up -d --build` 會一併建置並啟動 `cheerpsy-intake-autoheal`。
-docker 開機啟用 + `restart: unless-stopped`，所以 sidecar 開機後會自己回來，不需要使用者 systemd／linger。
-- 只作用於「帶 label `cheerpsy.autoheal=intake` **且** compose 專案為 `cheerpsy-intake`」的容器，其他容器（含正式 Cheerpsy）不會被列出或重啟。
-- 只呼叫 Docker API 的「列容器」與「重啟容器」；不建立、不 exec、不刪除。程式只有約 70 行標準函式庫，可自行審閱。
-- sidecar 無網路（`network_mode: none`）、唯讀檔案系統、`cap_drop: ALL`、非 root（需 `DOCKER_GID`，預設 115；請確認 `getent group docker | cut -d: -f3`，不同請寫入 `.env`：`DOCKER_GID=…`）。
-- **取捨**：掛載 `/var/run/docker.sock` 等同授予主機 root 等級的 Docker 控制權；label 過濾是 sidecar 程式的行為，不是 Docker 層級的權限限制。
-  若不接受，可從 `docker-compose.yml` 刪除 `autoheal` 服務，改用方案 A（裝好方案 A 後兩者同時存在也無害）。
+健康檢查腳本先 `compose up -d --no-build` 確保容器存在，再看 `docker inspect` 的 health 狀態。
