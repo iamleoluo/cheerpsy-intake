@@ -327,9 +327,12 @@ def create_app(settings: Settings | None = None, server_ip_lookup=None) -> FastA
                                                            LoginAttempt.success.is_(True))
                              .order_by(LoginAttempt.at.desc()).limit(1)).scalar_one_or_none()
         acct = failures(db, LoginAttempt.username, username, max(start, last_ok) if last_ok else start)
-        ipf = failures(db, LoginAttempt.ip, ip, start)
-        return any(is_over_threshold(fl, st.login_max_failures, st.login_lock_minutes, now)
-                   for fl in (acct, ipf))
+        # 帳號鎖定對所有人適用；「每 IP」鎖定不適用於豁免 IP（白名單／自動偵測的同網路），
+        # 診所 Wi-Fi 共用一個對外 IP，員工互相打錯不該讓整間診所被鎖。
+        groups = [acct]
+        if not is_exempt(ip):
+            groups.append(failures(db, LoginAttempt.ip, ip, start))
+        return any(is_over_threshold(fl, st.login_max_failures, st.login_lock_minutes, now) for fl in groups)
 
     @router.post("/staff/login")
     def login(request: Request, username: str = Form(""), password: str = Form(""), lt: str = Form(""),

@@ -53,6 +53,7 @@ cp .env.example .env && set -a && . ./.env && set +a
 - **加密儲存**：身分證號、出生日期、電話／手機、地址、e-mail、緊急通知人、主訴等整包以 Fernet 加密（`payload_enc`）；
   姓名與填表日期為明文以便搜尋。手機、身分證另存 HMAC blind index，搜尋為**完整比對**（手機 10 碼／完整證號；姓名可部分比對）。
 - **登入**：依帳號與依 IP 各自計失敗，達 20 次（`LOGIN_MAX_FAILURES`）鎖 15 分鐘（帳號不存在也一樣）；鎖定到期後若再失敗會再鎖，持續暴力破解約每 15 分鐘只能試 1 次；
+  **豁免 IP**（`IP_ALLOWLIST`、自動偵測的同網路 IP）不受「每 IP」鎖定，其失敗也不會讓該 IP 被鎖；「每帳號」鎖定對所有人（含豁免 IP）照常適用；
   session 存伺服器端，閒置 30 分鐘、絕對 12 小時；登入換新 session、登出即作廢；
   Cookie：Secure（production）、HttpOnly、SameSite=Strict、Path=/intake；登入表單有簽章 token；POST 皆需 CSRF token。
 - **公開端**：只有送出；honeypot、Turnstile（production 強制，驗證失敗拒絕送出）。

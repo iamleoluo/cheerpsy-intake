@@ -269,3 +269,91 @@ def test_auto_allow_default_per_environment(tmp_path):
     assert Settings(env="development").auto_allow_enabled is False
     assert Settings(env="production", auto_allow_server_ip=False).auto_allow_enabled is False
     assert Settings(env="development", auto_allow_server_ip=True).auto_allow_enabled is True
+
+
+# ------------------------------------------------------------------ 員工登入：豁免 IP 不受「每 IP」鎖定，帳號鎖定仍適用
+def login_post(c, username, password):
+    from tests.conftest import get_lt
+    return c.post("/staff/login", data={"username": username, "password": password, "lt": get_lt(c)})
+
+
+def _fail_many_accounts(c, n):
+    from tests.conftest import bad_login
+    for i in range(n):
+        assert bad_login(c, f"nobody{i}").status_code == 401          # 每次不同帳號，帳號本身都不會到門檻
+
+
+def test_allowlisted_ip_not_ip_locked_for_login(tmp_path):
+    app = make_app(tmp_path, trust_proxy=True, ip_allowlist="203.0.113.0/24")
+    c = client(app, "203.0.113.9")
+    _fail_many_accounts(c, 25)                                         # 同一 IP 累計 25 次失敗（> 20）
+    assert login_post(c, "clerk", "password12345").status_code == 303  # 仍可用正確密碼登入
+    from tests.conftest import bad_login
+    assert bad_login(c, "again").status_code == 401                    # 仍可繼續嘗試，不是 429
+
+
+def test_auto_detected_same_network_not_ip_locked_for_login(tmp_path):
+    st = Settings(database_url=f"sqlite:///{tmp_path}/l.db", secret_key="test", trust_proxy=True,
+                  auto_allow_server_ip=True)
+    app = create_app(st, server_ip_lookup=lambda: (SERVER_V4, SERVER_V6))
+    seed_users(app)
+    assert wait_for(lambda: app.state.server_net.v4 is not None)
+    for ip in (SERVER_V4, "2606:4700:4700::cafe"):                     # 偵測到的 IPv4 與 IPv6 /64
+        c = client(app, ip)
+        _fail_many_accounts(c, 22)
+        assert login_post(c, "clerk", "password12345").status_code == 303, ip
+
+
+def test_exempt_ip_still_subject_to_account_lock(tmp_path):
+    from tests.conftest import bad_login
+    app = make_app(tmp_path, trust_proxy=True, ip_allowlist="203.0.113.0/24")
+    c = client(app, "203.0.113.9")
+    assert [bad_login(c, "clerk").status_code for _ in range(19)] == [401] * 19
+    assert bad_login(c, "clerk").status_code == 401                    # 第 20 次失敗
+    assert login_post(c, "clerk", "password12345").status_code == 429  # 帳號被鎖（從診所 IP 登入也一樣）
+    assert login_post(client(app, "198.51.100.1"), "clerk", "password12345").status_code == 429   # 換 IP 也鎖
+    assert login_post(c, "admin", "password12345").status_code == 303                              # 其他帳號正常
+    # 15 分鐘後解除
+    from datetime import timedelta
+    from sqlalchemy import select
+    from app.models import LoginAttempt
+    with app.state.sf() as db:
+        for a in db.execute(select(LoginAttempt)).scalars():
+            a.at -= timedelta(minutes=16)
+        db.commit()
+    assert login_post(c, "clerk", "password12345").status_code == 303
+
+
+def test_exempt_account_lock_for_auto_detected_ip(tmp_path):
+    from tests.conftest import bad_login
+    st = Settings(database_url=f"sqlite:///{tmp_path}/m.db", secret_key="test", trust_proxy=True,
+                  auto_allow_server_ip=True)
+    app = create_app(st, server_ip_lookup=lambda: (SERVER_V4, None))
+    seed_users(app)
+    assert wait_for(lambda: app.state.server_net.v4 is not None)
+    c = client(app, SERVER_V4)
+    for _ in range(20):
+        bad_login(c, "clerk")
+    assert login_post(c, "clerk", "password12345").status_code == 429
+
+
+def test_non_exempt_ip_still_ip_locked_at_20(tmp_path):
+    from tests.conftest import bad_login
+    app = make_app(tmp_path, trust_proxy=True, ip_allowlist="203.0.113.0/24")
+    c = client(app, "198.51.100.77")
+    _fail_many_accounts(c, 19)
+    assert login_post(c, "clerk", "password12345").status_code == 303   # 19 次時還沒鎖
+    assert bad_login(c, "nobody-x").status_code == 401                    # 第 20 次失敗
+    assert login_post(c, "admin", "password12345").status_code == 429     # 非白名單：IP 鎖定
+    assert login_post(client(app, "203.0.113.50"), "admin", "password12345").status_code == 303   # 白名單 IP 不受影響
+
+
+def test_auto_allow_off_means_server_ip_is_ip_locked(tmp_path):
+    st = Settings(database_url=f"sqlite:///{tmp_path}/n.db", secret_key="test", trust_proxy=True,
+                  auto_allow_server_ip=False)
+    app = create_app(st, server_ip_lookup=lambda: (SERVER_V4, None))
+    seed_users(app)
+    app.state.server_net.refresh(lambda: (SERVER_V4, None))
+    c = client(app, SERVER_V4)
+    _fail_many_accounts(c, 20)
+    assert login_post(c, "clerk", "password12345").status_code == 429    # 開關關閉：不豁免
