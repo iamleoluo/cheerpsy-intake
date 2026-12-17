@@ -60,8 +60,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def today() -> date:
         return datetime.now(TZ).date()
 
-    def render(request, name, status=200, **ctx):
-        r = tpl.TemplateResponse(request, name, ctx, status_code=status)
+    def render(request, name, _code=200, **ctx):
+        r = tpl.TemplateResponse(request, name, ctx, status_code=_code)
         r.headers["Cache-Control"] = "no-store"
         return r
 
@@ -95,7 +95,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return render(request, "form.html", 400, **form_ctx(values, errors))
         name, mobile = data.pop("name"), data.pop("mobile")
         db.add(Submission(form_date=today(), name=name, mobile=mobile, data=data,
-                          consent_at=datetime.utcnow()))
+                          consent_at=datetime.now(timezone.utc).replace(tzinfo=None)))
         db.commit()
         return RedirectResponse("/thanks", 303)
 
@@ -137,7 +137,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return c
 
     def post_admin_staff(c: Ctx = Depends(check_csrf)) -> Ctx:
-        return need_admin_or_staff(c)
+        return c  # 角色檢查在取得「可見資料」之後（見 require_staff_role），避免洩漏資料是否存在
+
+    def require_staff_role(c: Ctx):
+        if c.user.role not in ("admin", "staff"):
+            raise HTTPException(403, "權限不足")
 
     def post_admin(c: Ctx = Depends(check_csrf)) -> Ctx:
         return need_admin(c)
@@ -158,8 +162,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(404, "找不到資料")  # 無權限者與不存在一律 404
         return sub
 
-    def staff_render(request, c, name, status=200, **ctx):
-        return render(request, name, status, me=c.user, csrf=c.csrf, **ctx)
+    def staff_render(request, c, name, _code=200, **ctx):
+        return render(request, name, _code, me=c.user, csrf=c.csrf, **ctx)
 
     @app.exception_handler(HTTPException)
     async def http_exc(request: Request, exc: HTTPException):
@@ -248,9 +252,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def set_processed(sid: int, request: Request, done: str = Form("1"), c: Ctx = Depends(post_admin_staff),
                       db: Session = Depends(get_db)):
         sub = get_visible(db, c, sid)
+        require_staff_role(c)
         sub.processed = done == "1"
         sub.processed_by = c.user.id if sub.processed else None
-        sub.processed_at = datetime.utcnow() if sub.processed else None
+        sub.processed_at = datetime.now(timezone.utc).replace(tzinfo=None) if sub.processed else None
         log(db, c, request, "processed", sid, "已處理" if sub.processed else "取消已處理")
         db.commit()
         return RedirectResponse(f"/staff/submissions/{sid}", 303)
@@ -259,6 +264,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def assign(sid: int, request: Request, therapist_id: str = Form(""), c: Ctx = Depends(post_admin_staff),
                db: Session = Depends(get_db)):
         sub = get_visible(db, c, sid)
+        require_staff_role(c)
         if therapist_id:
             t = db.get(User, int(therapist_id)) if therapist_id.isdigit() else None
             if not t or t.role != "therapist" or not t.active:

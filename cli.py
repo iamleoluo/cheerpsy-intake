@@ -19,9 +19,10 @@ def main():
     c.add_argument("--name", help="顯示名稱，預設同帳號")
     c.add_argument("--role", choices=ROLES, default="admin")
     c.add_argument("--password", help="不建議；省略會互動輸入")
+    c.add_argument("--allow-weak", action="store_true", help="僅開發用：略過密碼長度檢查")
     a = p.parse_args()
     pw = a.password or getpass.getpass("密碼（至少 10 碼）: ")
-    if len(pw) < 10:
+    if len(pw) < 10 and not a.allow_weak:
         sys.exit("密碼至少 10 碼")
     sf = make_session_factory(Settings.from_env().database_url)
     with sf() as db:
