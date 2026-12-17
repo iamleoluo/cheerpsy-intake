@@ -1,0 +1,5 @@
+{% extends "staff_base.html" %}{% block content %}
+<h1>初診表單 QR code</h1><div class="card" style="text-align:center">
+<img src="/staff/qr.png" alt="QR code" style="max-width:320px;width:100%"><p>{{ url }}</p>
+<p class="noprint"><a class="btn" href="/staff/qr.png" download>下載 PNG</a> <button class="btn sec" onclick="window.print()">列印</button></p></div>
+{% endblock %}

@@ -1,0 +1,5 @@
+{% macro radio(name, options, v, errors) %}
+<div class="chips">{% for o in options %}<label><input type="radio" name="{{ name }}" value="{{ o }}" {{ 'checked' if v.get(name)==o }}><span>{{ o }}</span></label>{% endfor %}</div>
+{% if errors.get(name) %}<div class="err">{{ errors[name] }}</div>{% endif %}
+{% endmacro %}
+{% macro err(name, errors) %}{% if errors.get(name) %}<div class="err">{{ errors[name] }}</div>{% endif %}{% endmacro %}

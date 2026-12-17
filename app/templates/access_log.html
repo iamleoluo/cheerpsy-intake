@@ -1,0 +1,5 @@
+{% extends "staff_base.html" %}{% block content %}
+<h1>存取紀錄（最近 300 筆）</h1>
+<div style="overflow-x:auto"><table class="t"><tr><th>時間</th><th>人員</th><th>動作</th><th>資料編號</th><th>備註</th><th>IP</th></tr>
+{% for l in logs %}<tr><td>{{ l.at|ldt }}</td><td>{{ users.get(l.user_id,'?') }}</td><td>{{ l.action }}</td><td>{{ l.submission_id or '' }}</td><td>{{ l.detail }}</td><td>{{ l.ip }}</td></tr>{% endfor %}</table></div>
+{% endblock %}

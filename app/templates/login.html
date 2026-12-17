@@ -1,0 +1,7 @@
+{% extends "base.html" %}{% block title %}工作人員登入{% endblock %}
+{% block body %}<div class="wrap"><div class="card"><h1>工作人員登入</h1>
+{% if error %}<p class="err">{{ error }}</p>{% endif %}
+<form method="post" action="/staff/login">
+<label class="f">帳號</label><input type="text" name="username" autocomplete="username" required>
+<label class="f">密碼</label><input type="password" name="password" autocomplete="current-password" required>
+<p><button class="btn big">登入</button></p></form></div></div>{% endblock %}

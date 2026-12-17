@@ -1,0 +1,17 @@
+{% extends "base.html" %}{% block body %}
+<p class="noprint" style="text-align:center"><button class="btn" onclick="window.print()">列印</button></p>
+<div class="paper"><h1>{{ clinic }}<br>初診個人資料表</h1>
+<table>
+<tr><th>填表日期</th><td>{{ dv('form_date') }}</td><th>姓名</th><td>{{ sub.name }}</td></tr>
+<tr><th>出生日期</th><td>{{ dv('birth') }}</td><th>性別</th><td>{{ d.gender }}</td></tr>
+<tr><th>國籍</th><td>{{ d.nationality }}</td><th>{{ '居留證／護照號碼' if d.nationality=='外國' else '身分證號' }}</th><td>{{ d.id_number }}</td></tr>
+<tr><th>電話（宅）</th><td>{{ dv('home_phone') }}</td><th>手機</th><td>{{ sub.mobile }}</td></tr>
+<tr><th>最適聯絡時間</th><td colspan="3">{{ dv('contact_time') }}</td></tr>
+<tr><th>地址</th><td colspan="3">{{ dv('address') }}</td></tr>
+<tr><th>e-mail</th><td colspan="3">{{ d.email }}</td></tr>
+<tr><th>教育程度</th><td>{{ d.education }}</td><th>婚姻</th><td>{{ d.marriage }}</td></tr>
+<tr><th>職業</th><td colspan="3">{{ dv('occupation') }}</td></tr>
+<tr><th>緊急通知人</th><td>{{ d.ec_name }}（{{ d.ec_relation }}）</td><th>電話</th><td>宅：{{ dv('ec_home_phone') }}　手機：{{ d.ec_mobile }}</td></tr>
+<tr><th>就醫資訊</th><td colspan="3">{{ dv('referral') }}</td></tr>
+<tr><th>主訴摘要</th><td colspan="3" style="height:9em;white-space:pre-wrap">{{ d.complaint }}</td></tr>
+</table></div>{% endblock %}

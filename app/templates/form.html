@@ -1,0 +1,80 @@
+{% extends "base.html" %}{% from "_chips.html" import radio, err %}
+{% block body %}<div class="wrap">
+<h1>{{ clinic }}<br>初診個人資料表</h1>
+{% if errors %}<div class="card" style="border:2px solid #c0392b"><b>有欄位需要修正，請往下查看紅字。</b>{% if errors.get('_') %}<div class="err">{{ errors['_'] }}</div>{% endif %}</div>{% endif %}
+<form method="post" action="/submit" autocomplete="on" novalidate>
+<div class="card notice"><b>個人資料蒐集告知</b><br>
+本所蒐集您的個人資料，目的為建立初診／病歷資料、聯絡與提供心理諮商及治療服務。資料僅供本所相關人員於業務必要範圍內使用，不會對外提供，並依法令妥善保存與保護。您可向本所請求查詢、更正或刪除個人資料。若不提供必要資料，本所可能無法提供完整服務。
+<label style="display:block;margin-top:10px"><input type="checkbox" name="consent" value="1" {{ 'checked' if v.get('consent') }} style="width:22px;height:22px;vertical-align:middle">
+ 我已閱讀並同意上述個人資料蒐集告知</label>{{ err('consent', errors) }}</div>
+<input class="hp" type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
+
+<h2>基本資料</h2><div class="card">
+<label class="f">填表日期</label><input type="text" value="{{ today.isoformat() }}" readonly>
+<label class="f req">姓名</label><input type="text" name="name" value="{{ v.get('name','') }}" autocomplete="name" maxlength="30">{{ err('name', errors) }}
+<label class="f req">出生日期（民國）</label>
+<div class="row"><input type="number" inputmode="numeric" name="birth_y" placeholder="年" value="{{ v.get('birth_y','') }}" min="1" max="150">
+<input type="number" inputmode="numeric" name="birth_m" placeholder="月" value="{{ v.get('birth_m','') }}" min="1" max="12">
+<input type="number" inputmode="numeric" name="birth_d" placeholder="日" value="{{ v.get('birth_d','') }}" min="1" max="31"></div>{{ err('birth', errors) }}
+<label class="f req">性別</label>{{ radio('gender', schema.GENDERS, v, errors) }}
+<label class="f req">國籍</label>{{ radio('nationality', schema.NATIONALITIES, v, errors) }}
+<label class="f req" id="idlabel">身分證號</label>
+<input type="text" name="id_number" value="{{ v.get('id_number','') }}" autocapitalize="characters" autocomplete="off" maxlength="20" placeholder="A123456789">
+<div class="hint" id="idhint" style="font-size:.85rem;color:#666">國籍選「外國」時，請填居留證或護照號碼</div>{{ err('id_number', errors) }}
+</div>
+
+<h2>聯絡方式</h2><div class="card">
+<label class="f req">手機</label><input type="tel" inputmode="tel" name="mobile" value="{{ v.get('mobile','') }}" placeholder="0912345678" autocomplete="tel">{{ err('mobile', errors) }}
+<label class="f">電話（宅）</label>
+<div class="row"><input type="tel" inputmode="numeric" name="home_area" placeholder="區碼 02" value="{{ v.get('home_area','') }}" style="max-width:35%"><input type="tel" inputmode="numeric" name="home_phone" placeholder="號碼" value="{{ v.get('home_phone','') }}"></div>{{ err('home_phone', errors) }}
+<label class="f req">最適聯絡時間</label>{{ radio('contact_time', schema.CONTACT_TIMES, v, errors) }}
+<input type="text" name="contact_time_other" placeholder="選「其他」請填寫" value="{{ v.get('contact_time_other','') }}" style="margin-top:8px">
+<label class="f">e-mail</label><input type="email" name="email" value="{{ v.get('email','') }}" autocomplete="email">{{ err('email', errors) }}
+</div>
+
+<h2>地址</h2><div class="card">
+<div class="row"><div><label class="f req">郵遞區號（3碼）</label><input type="tel" inputmode="numeric" name="postal" maxlength="3" value="{{ v.get('postal','') }}"></div>
+<div><label class="f req">縣市</label><select name="city"><option value="">請選擇</option>{% for c in schema.CITIES %}<option {{ 'selected' if v.get('city')==c }}>{{ c }}</option>{% endfor %}</select></div></div>
+{{ err('postal', errors) }}{{ err('city', errors) }}
+<label class="f req">鄉鎮市區</label><input type="text" name="district" value="{{ v.get('district','') }}" placeholder="例：大安區">{{ err('district', errors) }}
+<div class="row"><div><label class="f">村里</label><input type="text" name="village" value="{{ v.get('village','') }}"></div>
+<div><label class="f req">街路</label><input type="text" name="street" value="{{ v.get('street','') }}" placeholder="例：忠孝東路"></div></div>{{ err('street', errors) }}
+<div class="row"><div><label class="f">段</label><input type="text" inputmode="numeric" name="section" value="{{ v.get('section','') }}"></div>
+<div><label class="f">巷</label><input type="text" inputmode="numeric" name="lane" value="{{ v.get('lane','') }}"></div>
+<div><label class="f">弄</label><input type="text" inputmode="numeric" name="alley" value="{{ v.get('alley','') }}"></div></div>
+<div class="row"><div><label class="f req">號</label><input type="text" name="number" value="{{ v.get('number','') }}"></div>
+<div><label class="f">樓</label><input type="text" name="floor" value="{{ v.get('floor','') }}"></div></div>{{ err('number', errors) }}
+</div>
+
+<h2>其他資料</h2><div class="card">
+<label class="f req">教育程度</label>{{ radio('education', schema.EDUCATIONS, v, errors) }}
+<label class="f req">婚姻</label>{{ radio('marriage', schema.MARRIAGES, v, errors) }}
+<label class="f req">職業</label>{{ radio('occupation', schema.OCCUPATIONS, v, errors) }}
+<input type="text" name="occupation_other" placeholder="選「其他」請填寫" value="{{ v.get('occupation_other','') }}" style="margin-top:8px">
+</div>
+
+<h2>緊急通知人</h2><div class="card">
+<label class="f req">姓名</label><input type="text" name="ec_name" value="{{ v.get('ec_name','') }}">{{ err('ec_name', errors) }}
+<label class="f req">關係</label><input type="text" name="ec_relation" value="{{ v.get('ec_relation','') }}" placeholder="例：母親、配偶">{{ err('ec_relation', errors) }}
+<label class="f req">手機</label><input type="tel" inputmode="tel" name="ec_mobile" value="{{ v.get('ec_mobile','') }}">{{ err('ec_mobile', errors) }}
+<label class="f">電話（宅）</label>
+<div class="row"><input type="tel" inputmode="numeric" name="ec_home_area" placeholder="區碼" value="{{ v.get('ec_home_area','') }}" style="max-width:35%"><input type="tel" inputmode="numeric" name="ec_home_phone" placeholder="號碼" value="{{ v.get('ec_home_phone','') }}"></div>{{ err('ec_home_phone', errors) }}
+</div>
+
+<h2>就醫資訊（可複選）</h2><div class="card">
+<div class="chips">{% for o in schema.REFERRALS %}<label><input type="checkbox" name="referral" value="{{ o }}" {{ 'checked' if o in v.get('referral',[]) }}><span>{{ o }}</span></label>{% endfor %}</div>{{ err('referral', errors) }}
+</div>
+
+<h2>主訴摘要</h2><div class="card">
+<label class="f req">請簡述您目前主要的困擾</label><textarea name="complaint" maxlength="2000">{{ v.get('complaint','') }}</textarea>{{ err('complaint', errors) }}
+</div>
+
+{% if ts_on %}<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+<div class="cf-turnstile" data-sitekey="{{ ts_key }}"></div>{% endif %}
+<p><button class="btn big" type="submit">送出</button></p>
+</form>
+<script>
+document.querySelectorAll('input[name=nationality]').forEach(function(r){r.addEventListener('change',function(){
+document.getElementById('idlabel').textContent=r.value==='外國'?'居留證／護照號碼':'身分證號';});});
+</script>
+</div>{% endblock %}

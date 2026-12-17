@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block body %}
+<nav class="top"><b>{{ clinic }}・初診資料</b><a href="/staff/">資料列表</a>
+{% if me.role in ('admin','staff') %}<a href="/staff/qr">QR code</a>{% endif %}
+{% if me.role == 'admin' %}<a href="/staff/users">帳號</a><a href="/staff/access-log">存取紀錄</a>{% endif %}
+<form method="post" action="/staff/logout"><span>{{ me.display_name }}（{{ ROLE_LABELS[me.role] }}）</span> <input type="hidden" name="csrf" value="{{ csrf }}"><button>登出</button></form></nav>
+<div class="wrap wide">{% block content %}{% endblock %}</div>
+{% endblock %}
