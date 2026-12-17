@@ -1,0 +1,28 @@
+/* 列印頁：A4 單頁，下方「SOAP紀錄」格子往下撐滿剩餘空間（flex 版面），供心理師諮商後手寫 */
+@page { size: A4; margin: 10mm; }
+html, body { margin: 0; padding: 0; background: #fff; }
+.printbar { text-align: center; margin: 8px 0; }
+.sheet {
+  box-sizing: border-box;
+  width: 190mm;                 /* A4 寬 210mm − 左右邊界 20mm */
+  min-height: 276mm;            /* A4 高 297mm − 上下邊界 20mm = 277mm，留 1mm 避免四捨五入造成第 2 頁 */
+  margin: 0 auto;
+  display: flex; flex-direction: column;
+  font-size: 13px; line-height: 1.45; color: #000;
+}
+.sheet h1 { text-align: center; font-size: 18px; margin: 0 0 4mm; }
+.info { width: 100%; border-collapse: collapse; flex: none; }
+.info th, .info td { border: 1px solid #333; padding: 4px 6px; vertical-align: top; text-align: left; }
+.info th { width: 8.5em; background: #f3f3f3; font-weight: 600; }
+.info th.long { width: 8.5em; }
+.info td.pre { white-space: pre-wrap; }
+.soap {
+  flex: 1 1 auto;               /* 吃掉頁面剩餘的所有高度 → 格子延伸到底部 */
+  min-height: 60mm;             /* 資料很長時至少保留的手寫空間（內容過長才會換頁） */
+  margin-top: 4mm;
+  border: 1px solid #333;
+  display: flex; flex-direction: column;
+  break-inside: avoid; page-break-inside: avoid;
+}
+.soap-title { padding: 2mm 3mm; border-bottom: 1px solid #333; background: #f3f3f3; font-weight: 700; font-size: 15px; }
+@media print { .noprint { display: none !important; } }

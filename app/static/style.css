@@ -52,3 +52,9 @@ input[readonly]{background:#f0f2f1;color:#555}
 .submitbar{position:sticky;bottom:0;background:linear-gradient(#f4f6f500,#f4f6f5 30%);padding:12px 0 calc(12px + env(safe-area-inset-bottom));z-index:5}
 .btn{min-height:48px}
 @media(max-width:480px){.wrap{padding:12px}.card{padding:12px}h1{font-size:1.25rem}}
+/* ---- 必填標示與群組 ---- */
+.hint-top{margin:0 0 8px;color:#555;font-size:.95rem}.req-star{color:#c0392b;font-weight:700}
+fieldset.group{border:0;margin:0;padding:0;min-width:0}
+.group{margin-bottom:6px}.group>.f,fieldset.group>legend.f{display:block;font-weight:600;margin:12px 0 4px;padding:0}
+.group.has-err{border-left:4px solid #c0392b;padding-left:8px}
+.check .req::after{content:" *";color:#c0392b}

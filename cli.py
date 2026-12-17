@@ -91,7 +91,7 @@ def main(argv=None, settings: Settings | None = None):
                     s.payload_enc = vault.rotate(s.payload_enc)
                 else:
                     d = vault.decrypt(s.payload_enc)
-                    s.mobile_idx = vault.blind("mobile", d["mobile"])
+                    s.mobile_idx = vault.blind("mobile", d.get("mobile") or d.get("home_area", "") + d.get("home_phone", ""))
                     s.id_idx = vault.blind("id", d["id_number"].upper())
                 n += 1
             db.commit()

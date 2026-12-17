@@ -49,6 +49,12 @@ class Rec:
     def mobile(self) -> str:
         return self.data.get("mobile", "")
 
+    @property
+    def contact_phone(self) -> str:
+        """列表／搜尋用的主要電話：手機優先，沒有手機則用宅電（區碼＋號碼）。"""
+        d = self.data
+        return d.get("mobile") or (d.get("home_area", "") + d.get("home_phone", ""))
+
     def __getattr__(self, k):
         return getattr(self._s, k)
 
@@ -215,7 +221,7 @@ def create_app(settings: Settings | None = None, server_ip_lookup=None) -> FastA
         name = data.pop("name")
         db.add(Submission(created_at=now_tpe().astimezone(timezone.utc).replace(tzinfo=None),
                           form_date=today(), name=name, payload_enc=vault.encrypt(data),
-                          mobile_idx=vault.blind("mobile", data["mobile"]),
+                          mobile_idx=vault.blind("mobile", data["mobile"] or data["home_area"] + data["home_phone"]),
                           id_idx=vault.blind("id", data["id_number"]), ip_hash=iph,
                           consent_at=utcnow()))
         db.commit()
@@ -386,7 +392,7 @@ def create_app(settings: Settings | None = None, server_ip_lookup=None) -> FastA
             esc = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             conds = [Submission.name.like(f"%{esc}%", escape="\\")]
             digits = re.sub(r"[\s\-]", "", q)
-            if re.fullmatch(r"09\d{8}", digits):
+            if re.fullmatch(r"0\d{8,9}", digits):  # 手機 10 碼，或宅電（區碼＋號碼）
                 conds.append(Submission.mobile_idx == vault.blind("mobile", digits))
             if re.fullmatch(r"[A-Za-z0-9]{6,20}", q):
                 conds.append(Submission.id_idx == vault.blind("id", q.upper()))

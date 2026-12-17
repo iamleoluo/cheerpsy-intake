@@ -8,8 +8,8 @@
 <button class="btn">搜尋</button>
 {% if me.role in ('admin','staff') %}<a class="btn sec" href="{{ base }}/staff/export.csv?q={{ q|urlencode }}&d1={{ d1 }}&d2={{ d2 }}&status={{ status }}">匯出 CSV</a>{% endif %}
 </form>
-<div style="overflow-x:auto"><table class="t"><tr><th>填表日期</th><th>姓名</th><th>手機</th><th>身分證號</th><th>主訴</th><th>狀態</th><th>指派</th><th></th></tr>
-{% for s in rows %}<tr><td>{{ s.form_date }}</td><td>{{ s.name }}</td><td>{{ mask_phone(s.mobile) }}</td>
+<div style="overflow-x:auto"><table class="t"><tr><th>填表日期</th><th>姓名</th><th>電話</th><th>身分證號</th><th>{{ schema.COMPLAINT_LABEL }}</th><th>狀態</th><th>指派</th><th></th></tr>
+{% for s in rows %}<tr><td>{{ s.form_date }}</td><td>{{ s.name }}</td><td>{{ mask_phone(s.contact_phone) }}</td>
 <td class="mask">{{ mask_id(s.data.id_number) }}</td><td class="mask">●●●（進入單筆檢視）</td>
 <td><span class="tag {{ 'ok' if s.processed else 'todo' }}">{{ '已處理' if s.processed else '未處理' }}</span></td>
 <td>{{ users.get(s.assigned_to, '—') }}</td><td><a href="{{ base }}/staff/submissions/{{ s.id }}">查看</a></td></tr>

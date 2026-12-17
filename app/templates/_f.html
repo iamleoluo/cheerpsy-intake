@@ -2,13 +2,13 @@
 
 {% macro text(name, label, v, errors, req=False, type='text', inputmode='', ac='off', ph='', max=60, ro=False) %}
 <div class="fld{{ ' has-err' if errors.get(name) }}"><label class="f{{ ' req' if req }}" for="f-{{ name }}">{{ label }}</label>
-<input id="f-{{ name }}" name="{{ name }}" type="{{ type }}"{% if inputmode %} inputmode="{{ inputmode }}"{% endif %} autocomplete="{{ ac }}" placeholder="{{ ph }}" maxlength="{{ max }}" value="{{ v.get(name, '') }}"{{ ' readonly' if ro }}>
+<input id="f-{{ name }}" name="{{ name }}" type="{{ type }}"{% if inputmode %} inputmode="{{ inputmode }}"{% endif %} autocomplete="{{ ac }}" placeholder="{{ ph }}" maxlength="{{ max }}" value="{{ v.get(name, '') }}"{{ ' readonly' if ro }}{{ ' required aria-required="true"' if req }}>
 {{ err(name, errors) }}</div>
 {% endmacro %}
 
-{% macro select(name, label, options, v, errors, req=True, ph='請選擇', other=None) %}
+{% macro select(name, label, options, v, errors, req=False, ph='請選擇', other=None) %}
 <div class="fld{{ ' has-err' if errors.get(name) }}"><label class="f{{ ' req' if req }}" for="f-{{ name }}">{{ label }}</label>
-<select id="f-{{ name }}" name="{{ name }}" autocomplete="off"><option value="">{{ ph }}</option>
+<select id="f-{{ name }}" name="{{ name }}" autocomplete="off"{{ ' required aria-required="true"' if req }}><option value="">{{ ph }}</option>
 {% for o in options %}<option value="{{ o }}"{{ ' selected' if v.get(name) == o }}>{{ o }}</option>{% endfor %}</select>
 {% if other %}<input class="other-input" id="f-{{ other }}" name="{{ other }}" type="text" maxlength="50" autocomplete="off" placeholder="請說明" data-show-for="f-{{ name }}" data-show-value="其他" value="{{ v.get(other, '') }}"{{ '' if v.get(name) == '其他' else ' hidden' }}>{% endif %}
 {{ err(name, errors) }}</div>

@@ -2,6 +2,9 @@
 import re
 from datetime import date
 
+# 必填欄位只有：姓名、性別、出生年月日、電話（手機或宅電至少一項）、通訊地址（縣市／鄉鎮市區／街路／號）、身分證、
+# 緊急聯絡人姓名、緊急聯絡人電話（手機或宅電至少一項）、如何知道慈恩（referral，至少勾一項）。其餘全部選填。
+COMPLAINT_LABEL = "主訴議題（簡單說明想與心理師聊的議題）"
 GENDERS = ["男", "女", "其他"]
 NATIONALITIES = ["本國", "外國"]
 CONTACT_TIMES = ["早上", "下午", "晚上", "其他"]
@@ -22,7 +25,7 @@ EXPORT_FIELDS = [
     ("address", "地址"), ("email", "e-mail"), ("education", "教育程度"), ("marriage", "婚姻"),
     ("occupation", "職業"), ("ec_name", "緊急通知人姓名"), ("ec_relation", "緊急通知人關係"),
     ("ec_home_phone", "緊急通知人電話(宅)"), ("ec_mobile", "緊急通知人電話(手機)"),
-    ("referral", "就醫資訊"), ("complaint", "主訴摘要"),
+    ("referral", "如何知道慈恩"), ("complaint", COMPLAINT_LABEL),
 ]
 
 ADDR_PARTS = [("village", "里"), ("street", ""), ("section", "段"), ("lane", "巷"),
@@ -81,7 +84,7 @@ def validate(form: dict, today: date) -> tuple[dict, dict]:
 
     text("name", "姓名", 30, True)
     one_of("gender", GENDERS, "性別")
-    one_of("nationality", NATIONALITIES, "國籍")
+    one_of("nationality", NATIONALITIES, "國籍", required=False)
 
     # 出生日期（民國）
     try:
@@ -98,28 +101,29 @@ def validate(form: dict, today: date) -> tuple[dict, dict]:
     if d.get("nationality") == "外國":
         if not re.fullmatch(r"[A-Z0-9]{6,20}", idn):
             e["id_number"] = "請填寫居留證或護照號碼（6–20 碼英數字）"
-    elif d.get("nationality") == "本國":
-        if not valid_tw_id(idn):
-            e["id_number"] = "身分證字號格式不正確"
+    else:  # 本國，或未選國籍（視同本國）
+        if not idn:
+            e["id_number"] = "請填寫身分證字號"
+        elif not valid_tw_id(idn):
+            e["id_number"] = "身分證字號格式不正確" + ("" if d.get("nationality") else "（外籍人士請把國籍選為「外國」，改填居留證／護照號碼）")
     d["id_number"] = idn
 
-    # 電話
+    # 電話：手機或宅電至少一項；有填的欄位才檢查格式
     mobile = _digits(g("mobile"))
-    if not re.fullmatch(r"09\d{8}", mobile):
+    if mobile and not re.fullmatch(r"09\d{8}", mobile):
         e["mobile"] = "手機請填 10 碼，例如 0912345678"
     d["mobile"] = mobile
     for ak, nk, lab in (("home_area", "home_phone", "宅電"), ("ec_home_area", "ec_home_phone", "緊急聯絡人宅電")):
         a, n = _digits(g(ak)), _digits(g(nk))
         d[ak], d[nk] = a, n
-        if a or n:
-            if not (re.fullmatch(r"0\d{1,3}", a) and re.fullmatch(r"\d{5,8}", n)):
-                e[nk] = f"{lab}請填區碼（如 02）與號碼"
+        if (a or n) and not (re.fullmatch(r"0\d{1,3}", a) and re.fullmatch(r"\d{5,8}", n)):
+            e[nk] = f"{lab}請填區碼（如 02）與號碼"
+    if not mobile and not d["home_phone"] and "home_phone" not in e:   # 手機、宅電都沒填
+        e["phone"] = "請填寫電話（手機或宅電至少一項）"
     d["contact_time"] = g("contact_time")
-    if d["contact_time"] not in CONTACT_TIMES:
+    if d["contact_time"] and d["contact_time"] not in CONTACT_TIMES:
         e["contact_time"] = "請選擇最適聯絡時間"
     text("contact_time_other", "其他聯絡時間", 50)
-    if d["contact_time"] == "其他" and not d["contact_time_other"]:
-        e["contact_time"] = "請填寫其他聯絡時間"
     if d["contact_time"] != "其他":
         d["contact_time_other"] = ""
 
@@ -144,35 +148,33 @@ def validate(form: dict, today: date) -> tuple[dict, dict]:
         e["email"] = "e-mail 格式不正確"
     d["email"] = email
 
-    one_of("education", EDUCATIONS, "教育程度")
-    one_of("marriage", MARRIAGES, "婚姻")
-    one_of("occupation", OCCUPATIONS, "職業")
+    one_of("education", EDUCATIONS, "教育程度", required=False)
+    one_of("marriage", MARRIAGES, "婚姻", required=False)
+    one_of("occupation", OCCUPATIONS, "職業", required=False)
     text("occupation_other", "職業（其他）", 30)
-    if d.get("occupation") == "其他" and not d["occupation_other"]:
-        e["occupation"] = "請填寫職業"
     if d.get("occupation") != "其他":
         d["occupation_other"] = ""
 
-    text("ec_name", "緊急通知人姓名", 30, True)
-    one_of("ec_relation", RELATIONS, "與緊急通知人的關係")
+    text("ec_name", "緊急聯絡人姓名", 30, True)
+    one_of("ec_relation", RELATIONS, "與緊急通知人的關係", required=False)
     text("ec_relation_other", "關係說明", 20)
-    if d.get("ec_relation") == "其他" and not d["ec_relation_other"]:
-        e["ec_relation"] = "請填寫關係"
     if d.get("ec_relation") != "其他":
         d["ec_relation_other"] = ""
     ec_mobile = _digits(g("ec_mobile"))
     d["ec_mobile"] = ec_mobile
-    if not re.fullmatch(r"09\d{8}", ec_mobile) and not (d["ec_home_phone"] and "ec_home_phone" not in e):
-        e["ec_mobile"] = "請填緊急通知人手機（或宅電）"
+    if ec_mobile and not re.fullmatch(r"09\d{8}", ec_mobile):
+        e["ec_mobile"] = "手機請填 10 碼，例如 0922333444"
+    if not ec_mobile and not d["ec_home_phone"] and "ec_home_phone" not in e:
+        e["ec_phone"] = "請填寫緊急聯絡人電話（手機或宅電至少一項）"
 
     refs = form.get("referral") or []
     if isinstance(refs, str):
         refs = [refs]
     if not refs or any(r not in REFERRALS for r in refs):
-        e["referral"] = "請至少勾選一項就醫資訊"
+        e["referral"] = "請至少勾選一項「如何知道慈恩」"
     d["referral"] = [r for r in REFERRALS if r in refs]
 
-    text("complaint", "主訴摘要", 2000, True)
+    text("complaint", "主訴議題", 300)
     return d, e
 
 

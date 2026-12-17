@@ -2,6 +2,6 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
 <title>{% block title %}初診個人資料表{% endblock %} - {{ clinic }}</title>
-<link rel="stylesheet" href="{{ base }}/static/style.css"><script src="{{ base }}/static/common.js" defer></script></head><body>
+<link rel="stylesheet" href="{{ base }}/static/style.css">{% block head %}{% endblock %}<script src="{{ base }}/static/common.js" defer></script></head><body>
 {% block body %}{% endblock %}
 </body></html>

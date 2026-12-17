@@ -1,11 +1,12 @@
 {% extends "base.html" %}{% from "_f.html" import err, text, select %}
 {% block body %}<div class="wrap">
 <h1>{{ clinic }}<br>初診個人資料表</h1>
+<p class="hint-top">標示 <span class="req-star">*</span> 為必填，其餘皆為選填。</p>
 {% if errors %}<div class="card errbox" role="alert"><b>有欄位需要修正，請查看標示 ⚠ 的紅字。</b>{% if errors.get('_') %}<div class="err">{{ errors['_'] }}</div>{% endif %}</div>{% endif %}
 <form method="post" action="{{ base }}/submit" id="intake-form" data-regions="{{ base }}/static/regions.json" novalidate>
 <div class="card notice"><b>個人資料蒐集告知</b><br>
 本所蒐集您的個人資料，目的為建立初診／病歷資料、聯絡與提供心理諮商及治療服務。資料僅供本所相關人員於業務必要範圍內使用，不會對外提供，並依法令妥善保存與保護。您可向本所請求查詢、更正或刪除個人資料。若不提供必要資料，本所可能無法提供完整服務。
-<label class="check"><input type="checkbox" name="consent" value="1"{{ ' checked' if v.get('consent') }}> <span>我已閱讀並同意上述個人資料蒐集告知</span></label>{{ err('consent', errors) }}</div>
+<label class="check"><input type="checkbox" name="consent" value="1" required aria-required="true"{{ ' checked' if v.get('consent') }}> <span class="req">我已閱讀並同意上述個人資料蒐集告知</span></label>{{ err('consent', errors) }}</div>
 <input class="hp" type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
 
 <h2>基本資料</h2><div class="card">
@@ -13,32 +14,35 @@
 {{ text('name', '姓名', v, errors, req=True, ac='name', max=30) }}
 <div class="fld{{ ' has-err' if errors.get('birth') }}"><label class="f req" for="f-birth_y">出生日期（民國）</label>
 <div class="row3">
-<select id="f-birth_y" name="birth_y" autocomplete="off" aria-label="民國年"><option value="">年</option>{% for y in range(roc_now, 0, -1) %}<option value="{{ y }}"{{ ' selected' if v.get('birth_y')|string == y|string }}>{{ y }}</option>{% endfor %}</select>
-<select id="f-birth_m" name="birth_m" autocomplete="off" aria-label="月"><option value="">月</option>{% for m in range(1, 13) %}<option value="{{ m }}"{{ ' selected' if v.get('birth_m')|string == m|string }}>{{ m }}</option>{% endfor %}</select>
-<select id="f-birth_d" name="birth_d" autocomplete="off" aria-label="日"><option value="">日</option>{% for d in range(1, 32) %}<option value="{{ d }}"{{ ' selected' if v.get('birth_d')|string == d|string }}>{{ d }}</option>{% endfor %}</select>
+<select id="f-birth_y" name="birth_y" autocomplete="off" required aria-required="true" aria-label="民國年"><option value="">年</option>{% for y in range(roc_now, 0, -1) %}<option value="{{ y }}"{{ ' selected' if v.get('birth_y')|string == y|string }}>{{ y }}</option>{% endfor %}</select>
+<select id="f-birth_m" name="birth_m" autocomplete="off" required aria-required="true" aria-label="月"><option value="">月</option>{% for m in range(1, 13) %}<option value="{{ m }}"{{ ' selected' if v.get('birth_m')|string == m|string }}>{{ m }}</option>{% endfor %}</select>
+<select id="f-birth_d" name="birth_d" autocomplete="off" required aria-required="true" aria-label="日"><option value="">日</option>{% for d in range(1, 32) %}<option value="{{ d }}"{{ ' selected' if v.get('birth_d')|string == d|string }}>{{ d }}</option>{% endfor %}</select>
 </div>{{ err('birth', errors) }}</div>
-{{ select('gender', '性別', schema.GENDERS, v, errors) }}
-{{ select('nationality', '國籍', schema.NATIONALITIES, v, errors) }}
+{{ select('gender', '性別', schema.GENDERS, v, errors, req=True) }}
+{{ select('nationality', '國籍（選填；外國籍請選「外國」）', schema.NATIONALITIES, v, errors) }}
 {{ text('id_number', '身分證號', v, errors, req=True, ph='A123456789', max=20) }}
 <div class="hint" id="id-hint" data-foreign-label="居留證／護照號碼">國籍選「外國」時，請填居留證或護照號碼</div>
 </div>
 
 <h2>聯絡方式</h2><div class="card">
-{{ text('mobile', '手機', v, errors, req=True, type='tel', inputmode='tel', ac='tel-national', ph='0912345678', max=15) }}
-<label class="f">電話（宅）</label>
-<div class="row2"><input name="home_area" type="tel" inputmode="numeric" autocomplete="off" placeholder="區碼 02" maxlength="4" value="{{ v.get('home_area','') }}" aria-label="宅電區碼"><input name="home_phone" type="tel" inputmode="numeric" autocomplete="off" placeholder="號碼" maxlength="10" value="{{ v.get('home_phone','') }}" aria-label="宅電號碼"></div>{{ err('home_phone', errors) }}
+<div class="group{{ ' has-err' if errors.get('phone') or errors.get('mobile') or errors.get('home_phone') }}">
+<div class="f req" id="phone-legend">電話（手機或宅電，至少填一項）</div>
+{{ text('mobile', '手機', v, errors, type='tel', inputmode='tel', ac='tel-national', ph='0912345678', max=15) }}
+<label class="f" for="f-home_phone">電話（宅）</label>
+<div class="row2"><input name="home_area" type="tel" inputmode="numeric" autocomplete="off" placeholder="區碼 02" maxlength="4" value="{{ v.get('home_area','') }}" aria-label="宅電區碼"><input id="f-home_phone" name="home_phone" type="tel" inputmode="numeric" autocomplete="off" placeholder="號碼" maxlength="10" value="{{ v.get('home_phone','') }}" aria-label="宅電號碼"></div>{{ err('home_phone', errors) }}
+{{ err('phone', errors) }}</div>
 {{ select('contact_time', '最適聯絡時間', schema.CONTACT_TIMES, v, errors, other='contact_time_other') }}
 {{ text('email', 'e-mail', v, errors, type='email', inputmode='email', ac='email', max=120) }}
 </div>
 
-<h2>地址</h2><div class="card">
+<h2>通訊地址（必填）</h2><div class="card">
 <div class="fld{{ ' has-err' if errors.get('city') }}"><label class="f req" for="f-city">縣市</label>
-<select id="f-city" name="city" autocomplete="off" data-selected="{{ v.get('city','') }}"><option value="">請選擇縣市</option>{% for c in schema.CITIES %}<option value="{{ c }}"{{ ' selected' if v.get('city')|replace('台','臺') == c }}>{{ c }}</option>{% endfor %}</select>{{ err('city', errors) }}</div>
+<select id="f-city" name="city" autocomplete="off" required aria-required="true" data-selected="{{ v.get('city','') }}"><option value="">請選擇縣市</option>{% for c in schema.CITIES %}<option value="{{ c }}"{{ ' selected' if v.get('city')|replace('台','臺') == c }}>{{ c }}</option>{% endfor %}</select>{{ err('city', errors) }}</div>
 <div class="fld{{ ' has-err' if errors.get('district') }}"><label class="f req" for="f-district">鄉鎮市區</label>
-<select id="f-district" name="district" autocomplete="off" data-selected="{{ v.get('district','') }}"><option value="">請先選縣市</option>{% for dname in districts %}<option value="{{ dname }}"{{ ' selected' if v.get('district') == dname }}>{{ dname }}</option>{% endfor %}</select>{{ err('district', errors) }}</div>
+<select id="f-district" name="district" autocomplete="off" required aria-required="true" data-selected="{{ v.get('district','') }}"><option value="">請先選縣市</option>{% for dname in districts %}<option value="{{ dname }}"{{ ' selected' if v.get('district') == dname }}>{{ dname }}</option>{% endfor %}</select>{{ err('district', errors) }}</div>
 {{ text('postal', '郵遞區號（選好鄉鎮市區自動帶入）', v, errors, req=True, type='tel', inputmode='numeric', ac='postal-code', max=3) }}
 {{ text('village', '村里', v, errors, max=20) }}
-{{ text('street', '街路', v, errors, req=True, ph='例：忠孝東路', ac='address-line1', max=30) }}
+{{ text('street', '街路', v, errors, req=True, ph='例：忠孝東路（無路名者請填街道或村里）', ac='address-line1', max=30) }}
 <div class="row3">
 {{ text('section', '段', v, errors, inputmode='numeric', max=6) }}
 {{ text('lane', '巷', v, errors, inputmode='numeric', max=8) }}
@@ -54,23 +58,23 @@
 {{ select('education', '教育程度', schema.EDUCATIONS, v, errors) }}
 {{ select('marriage', '婚姻', schema.MARRIAGES, v, errors) }}
 {{ select('occupation', '職業', schema.OCCUPATIONS, v, errors, other='occupation_other') }}
+{{ text('complaint', schema.COMPLAINT_LABEL, v, errors, max=300) }}
 </div>
 
-<h2>緊急通知人</h2><div class="card">
+<h2>緊急聯絡人</h2><div class="card">
 {{ text('ec_name', '姓名', v, errors, req=True, max=30) }}
 {{ select('ec_relation', '與您的關係', schema.RELATIONS, v, errors, other='ec_relation_other') }}
-{{ text('ec_mobile', '手機', v, errors, req=True, type='tel', inputmode='tel', max=15) }}
-<label class="f">電話（宅）</label>
-<div class="row2"><input name="ec_home_area" type="tel" inputmode="numeric" autocomplete="off" placeholder="區碼" maxlength="4" value="{{ v.get('ec_home_area','') }}" aria-label="宅電區碼"><input name="ec_home_phone" type="tel" inputmode="numeric" autocomplete="off" placeholder="號碼" maxlength="10" value="{{ v.get('ec_home_phone','') }}" aria-label="宅電號碼"></div>{{ err('ec_home_phone', errors) }}
+<div class="group{{ ' has-err' if errors.get('ec_phone') or errors.get('ec_mobile') or errors.get('ec_home_phone') }}">
+<div class="f req">緊急聯絡人電話（手機或宅電，至少填一項）</div>
+{{ text('ec_mobile', '手機', v, errors, type='tel', inputmode='tel', max=15) }}
+<label class="f" for="f-ec_home_phone">電話（宅）</label>
+<div class="row2"><input name="ec_home_area" type="tel" inputmode="numeric" autocomplete="off" placeholder="區碼" maxlength="4" value="{{ v.get('ec_home_area','') }}" aria-label="宅電區碼"><input id="f-ec_home_phone" name="ec_home_phone" type="tel" inputmode="numeric" autocomplete="off" placeholder="號碼" maxlength="10" value="{{ v.get('ec_home_phone','') }}" aria-label="宅電號碼"></div>{{ err('ec_home_phone', errors) }}
+{{ err('ec_phone', errors) }}</div>
 </div>
 
-<h2>就醫資訊（可複選）</h2><div class="card">
-<div class="chips">{% for o in schema.REFERRALS %}<label><input type="checkbox" name="referral" value="{{ o }}"{{ ' checked' if o in v.get('referral', []) }}><span>{{ o }}</span></label>{% endfor %}</div>{{ err('referral', errors) }}
-</div>
-
-<h2>主訴摘要</h2><div class="card">
-<div class="fld{{ ' has-err' if errors.get('complaint') }}"><label class="f req" for="f-complaint">請簡述您目前主要的困擾</label>
-<textarea id="f-complaint" name="complaint" maxlength="2000" autocomplete="off">{{ v.get('complaint','') }}</textarea>{{ err('complaint', errors) }}</div>
+<h2>如何知道慈恩</h2><div class="card">
+<fieldset class="group{{ ' has-err' if errors.get('referral') }}" id="referral-group"><legend class="f req">如何知道慈恩（可複選，至少勾一項）</legend>
+<div class="chips">{% for o in schema.REFERRALS %}<label><input type="checkbox" name="referral" value="{{ o }}"{{ ' checked' if o in v.get('referral', []) }}><span>{{ o }}</span></label>{% endfor %}</div>{{ err('referral', errors) }}</fieldset>
 </div>
 
 {% if ts_on %}<div class="card"><div class="cf-turnstile" data-sitekey="{{ ts_key }}"></div></div>
