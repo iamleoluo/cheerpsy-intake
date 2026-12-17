@@ -11,9 +11,8 @@ OCCUPATIONS = ["軍", "公", "教", "商", "工", "農", "林", "漁", "牧", "�
                "自由業", "運輸業", "服務業", "醫療業", "家管", "學生", "無", "其他"]
 REFERRALS = ["親友介紹", "他院所轉介", "自行前來", "被指定治療所",
              "媒體（報紙電視廣播網路）", "本治療所員工推薦"]
-CITIES = ["基隆市", "台北市", "新北市", "桃園市", "新竹市", "新竹縣", "苗栗縣", "台中市",
-          "彰化縣", "南投縣", "雲林縣", "嘉義市", "嘉義縣", "台南市", "高雄市", "屏東縣",
-          "宜蘭縣", "花蓮縣", "台東縣", "澎湖縣", "金門縣", "連江縣"]
+from .regions import CITIES, REGIONS  # noqa: E402,F401
+RELATIONS = ["父親", "母親", "配偶", "子女", "兄弟姊妹", "祖父母", "朋友", "同事", "其他"]
 
 # 詳細頁／列印／CSV 的欄位順序： (key, 標籤)
 EXPORT_FIELDS = [
@@ -124,13 +123,14 @@ def validate(form: dict, today: date) -> tuple[dict, dict]:
     if d["contact_time"] != "其他":
         d["contact_time_other"] = ""
 
-    # 地址
-    postal = g("postal")
-    if not re.fullmatch(r"\d{3}", postal):
-        e["postal"] = "郵遞區號為 3 碼數字"
-    d["postal"] = postal
-    one_of("city", CITIES, "縣市")
-    text("district", "鄉鎮市區", 20, True)
+    # 地址（縣市／鄉鎮市區／郵遞區號須吻合）
+    from . import regions
+    city, district, postal, rerr = regions.check(g("city"), g("district"), g("postal"))
+    d.update(city=city, district=district, postal=postal)
+    if rerr:
+        e["district" if city in REGIONS else "city"] = rerr
+        if "不符" in rerr:
+            e["postal"] = rerr
     for k, _ in ADDR_PARTS:
         text(k, "地址欄位", 40)
     if not d.get("street") and "street" not in e:
@@ -154,7 +154,12 @@ def validate(form: dict, today: date) -> tuple[dict, dict]:
         d["occupation_other"] = ""
 
     text("ec_name", "緊急通知人姓名", 30, True)
-    text("ec_relation", "與緊急通知人關係", 20, True)
+    one_of("ec_relation", RELATIONS, "與緊急通知人的關係")
+    text("ec_relation_other", "關係說明", 20)
+    if d.get("ec_relation") == "其他" and not d["ec_relation_other"]:
+        e["ec_relation"] = "請填寫關係"
+    if d.get("ec_relation") != "其他":
+        d["ec_relation_other"] = ""
     ec_mobile = _digits(g("ec_mobile"))
     d["ec_mobile"] = ec_mobile
     if not re.fullmatch(r"09\d{8}", ec_mobile) and not (d["ec_home_phone"] and "ec_home_phone" not in e):
@@ -181,15 +186,17 @@ def display_value(sub, key: str) -> str:
     if key == "birth":
         return f"民國 {d['birth_y']} 年 {d['birth_m']} 月 {d['birth_d']} 日"
     if key == "home_phone":
-        return f"({d['home_area']}) {d['home_phone']}" if d.get("home_phone") else ""
+        return f"({d.get('home_area', '')}) {d['home_phone']}" if d.get("home_phone") else ""
     if key == "ec_home_phone":
-        return f"({d['ec_home_area']}) {d['ec_home_phone']}" if d.get("ec_home_phone") else ""
+        return f"({d.get('ec_home_area', '')}) {d['ec_home_phone']}" if d.get("ec_home_phone") else ""
     if key == "mobile":
         return sub.mobile
     if key == "contact_time":
-        return d["contact_time_other"] and f"其他：{d['contact_time_other']}" or d["contact_time"]
+        return d.get("contact_time_other") and f"其他：{d['contact_time_other']}" or d.get("contact_time", "")
     if key == "occupation":
-        return f"其他：{d['occupation_other']}" if d["occupation"] == "其他" else d["occupation"]
+        return f"其他：{d.get('occupation_other', '')}" if d.get("occupation") == "其他" else d.get("occupation", "")
+    if key == "ec_relation":
+        return f"其他：{d.get('ec_relation_other', '')}" if d.get("ec_relation") == "其他" else d.get("ec_relation", "")
     if key == "address":
         parts = [d["postal"], d["city"], d["district"]]
         for k, suffix in ADDR_PARTS:

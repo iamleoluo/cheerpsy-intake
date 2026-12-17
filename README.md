@@ -1,69 +1,119 @@
 # 初診個人資料表（apps/intake）
 
-獨立於 Cheerpsy（apps/api、apps/web）的小系統：個案掃 QR code 填初診資料，工作人員登入檢視。
-**不共用** Cheerpsy 的資料庫、帳號、程式碼或路由，也不 import 它們。
+個案掃 QR code 填初診資料，工作人員登入檢視。**獨立於 Cheerpsy**（apps/api、apps/web）：
+不共用資料庫、帳號、程式碼或路由，也不 import 它們。正式環境掛在 `https://cheerpsies.com/intake`。
 
-## 技術選擇
-- FastAPI + Jinja2 伺服器端渲染（不需 Node，手機友善純 HTML/CSS）
-- **獨立的 SQLite 檔**（預設 `data/intake.db`）：資料量小、單機、與正式 Postgres 完全隔離，備份只要複製檔案。可用 `INTAKE_DATABASE_URL` 換成別的 SQLAlchemy URL。
-- 自己的帳號系統（bcrypt + 簽章 cookie + CSRF token），角色：admin／staff（行政）／therapist（心理師）
+## 技術
+- FastAPI + Jinja2 伺服器端渲染；JS 只有 `app/static/*.js`（無 inline script，符合 CSP）。
+- 獨立 SQLite（WAL）。正式環境在 named volume `cheerpsy-intake_intake_data`（`/data/intake.db`）。
+- 帳號系統自有：bcrypt、伺服器端 session、CSRF token。
 
-## 本機啟動
+## 本機開發
 ```bash
 cd apps/intake
-python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-cp .env.example .env            # 修改 INTAKE_SECRET_KEY
-set -a; . ./.env; set +a
-.venv/bin/python cli.py create-user --username admin --role admin   # 建立第一個管理員（互動輸入密碼）
+python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt   # 缺 ensurepip 時見下方備註
+cp .env.example .env && set -a && . ./.env && set +a
+.venv/bin/python cli.py create-user --username admin --role admin        # 互動輸入密碼
 .venv/bin/uvicorn app.main:app_factory --factory --host 127.0.0.1 --port 3100
+.venv/bin/pytest
 ```
-- 個案表單：http://127.0.0.1:3100/　　工作人員：http://127.0.0.1:3100/staff/
-- 管理員登入後在「帳號」頁新增行政、心理師帳號。
-- 測試：`.venv/bin/pytest`
+開發環境（`INTAKE_ENV` 未設）：Turnstile 預設關閉；未提供加密金鑰時由 `INTAKE_SECRET_KEY` 推導（**僅供開發**）。
+想模擬正式的子路徑：加 `INTAKE_BASE_PATH=/intake`，網址為 `http://127.0.0.1:3100/intake/`。
+> 備註：若系統沒有 python3-venv／pip，可 `python3 -m venv --without-pip .venv` 再用 get-pip.py 裝進該 venv。
 
 ## 環境變數（前綴 INTAKE_）
 | 變數 | 說明 | 預設 |
 |---|---|---|
+| ENV | `production` 會啟用嚴格檢查（見下） | development |
+| BASE_PATH | 路徑前綴，如 `/intake`；其餘路徑一律 404 | 空 |
+| PUBLIC_URL | QR code 編碼的網址 | http://127.0.0.1:3100/ |
 | DATABASE_URL | 資料庫 | sqlite:///./data/intake.db |
-| SECRET_KEY | 簽章 cookie 用，**上線必改** | 開發用不安全值 |
-| PUBLIC_FORM_URL | QR code 編碼的網址 | http://127.0.0.1:3100/ |
-| COOKIE_SECURE | 上線（HTTPS）設 1 | 0 |
-| TRUST_PROXY | 在 Cloudflare/反向代理後設 1，才採用 CF-Connecting-IP／X-Forwarded-For 當來源 IP | 0 |
-| RATE_LIMIT_MAX / RATE_LIMIT_WINDOW | 每 IP 在視窗（秒）內最多送出次數 | 5 / 600 |
-| TURNSTILE_ENABLED / TURNSTILE_SITE_KEY / TURNSTILE_SECRET | Cloudflare Turnstile，開發關閉 | 0 |
+| SECRET_KEY | 登入表單簽章；production ≥32 字元且不可為預設 | 開發用不安全值 |
+| ENCRYPTION_KEY | Fernet 金鑰（可逗號分隔多把：第一把加密，其餘只解密） | 開發時推導 |
+| HMAC_KEY | blind index／IP 雜湊用，≥32 字元 | 開發時推導 |
+| TRUST_PROXY | 1：來源 IP 取 `CF-Connecting-IP`（production 必須為 1） | 0 |
+| TURNSTILE_REQUIRED | production 預設 true；dev 預設 false | — |
+| TURNSTILE_SITE_KEY / TURNSTILE_SECRET_KEY | Cloudflare Turnstile 金鑰 | 空 |
+| RATE_LIMIT_MAX / RATE_LIMIT_WINDOW | 每 IP 短時間送出上限（次／秒） | 5 / 600 |
+| DAILY_LIMIT | 每 IP 每 24 小時送出上限 | 20 |
+| BACKUP_ENABLED / BACKUP_DIR / BACKUP_KEEP | 每日 SQLite 備份（production 預設開） | 0 / ./data/backups / 14 |
 | CLINIC_NAME | 表單抬頭 | 慈恩心理治療所 |
 
-## 權限
-- 公開端只有 `GET /`（表單）、`POST /submit`、`GET /thanks`、`/healthz`，沒有任何讀取／列表端點。
-- 管理員／行政：全部資料、搜尋、標記已處理、指派心理師、CSV、列印、QR code；管理員另可管帳號、看存取紀錄。
-- 心理師：只看指派給自己的；他人的資料一律回 404。
-- 列表遮罩身分證號、手機中段、主訴；進入單筆（view）、列印、匯出、指派等都寫入存取紀錄。
+**production 拒絕啟動**（fail closed，訊息只列變數名稱）：secret 缺少／預設／過短、加密或 HMAC 金鑰缺少或無效、
+未設 TRUST_PROXY、Turnstile 為必要卻沒有金鑰。CLI 的 `--allow-weak` 在 production 也會被拒絕；production 密碼至少 12 碼。
 
-## 子網址上線（僅文件，尚未部署）
-1. 建置映像並以獨立 compose 專案執行（勿放進 Cheerpsy 的 compose）：
-```yaml
-# docker-compose.intake.yml
-services:
-  intake:
-    build: ./apps/intake
-    restart: unless-stopped
-    env_file: ./apps/intake/.env.production   # 內含 SECRET_KEY、PUBLIC_FORM_URL=https://intake.<網域>/、COOKIE_SECURE=1、TRUST_PROXY=1、Turnstile
-    volumes: [intake_data:/data]
-    ports: ["127.0.0.1:8100:8100"]
-volumes:
-  intake_data:
-```
-2. Cloudflare Tunnel 的 ingress 加一條（放在 catch-all 之前）：
-```yaml
-  - hostname: intake.<網域>
-    service: http://localhost:8100
-```
-並在 Cloudflare DNS 新增 `intake` 的 CNAME 指向該 Tunnel。
-3. 啟用 Turnstile：建立 widget，填入 SITE_KEY／SECRET，`TURNSTILE_ENABLED=1`。
-4. 建立第一個管理員：`docker compose -f docker-compose.intake.yml exec intake python cli.py create-user --username admin --role admin`
-5. 備份 volume 內的 `intake.db`。頻率限制為單行程記憶體，請維持單一 worker。
+## 安全措施摘要
+- **加密儲存**：身分證號、出生日期、電話／手機、地址、e-mail、緊急通知人、主訴等整包以 Fernet 加密（`payload_enc`）；
+  姓名與填表日期為明文以便搜尋。手機、身分證另存 HMAC blind index，搜尋為**完整比對**（手機 10 碼／完整證號；姓名可部分比對）。
+- **登入**：依帳號與依 IP 失敗退避鎖定（帳號 5 次、IP 20 次後鎖 5→10→20→40→60 分鐘，帳號不存在也一樣）；
+  session 存伺服器端，閒置 30 分鐘、絕對 12 小時；登入換新 session、登出即作廢；
+  Cookie：Secure（production）、HttpOnly、SameSite=Strict、Path=/intake；登入表單有簽章 token；POST 皆需 CSRF token。
+- **公開端**：只有送出；honeypot、每 IP 頻率限制＋每日上限、Turnstile（production 強制，驗證失敗拒絕送出）。
+- **標頭**：CSP（允許 challenges.cloudflare.com 的 script／frame／connect）、HSTS、X-Frame-Options DENY、nosniff、
+  Referrer-Policy no-referrer、Permissions-Policy；全部動態頁面 `Cache-Control: no-store`；無 /docs、/openapi.json；請求 body ≤64KB。
+- **稽核**：登入成功／失敗／鎖定、登出、查看單筆、列印、匯出、指派、處理狀態、新增帳號；管理員在「存取紀錄」頁查看。
+  容器關閉 access log（搜尋字串在 URL 內）。
+- **備份**：app 內背景執行緒每 24 小時以 SQLite backup API 備份到 `/data/backups`，保留 14 份（權限 600；備份內仍是加密資料）。
 
-## 已知限制／後續
-- 鄉鎮市區為文字輸入（縣市為下拉），尚未內建全台行政區對照與郵遞區號自動帶入。
-- 資料庫內個資未做欄位加密（依賴磁碟與主機權限）；可視需求再加。
-- 尚無資料保存期限／刪除功能。
+## 子路徑上線（cheerpsies.com/intake）
+tunnel 轉進來的請求**保留 `/intake` 前綴**；app 同時處理 `/intake` 與 `/intake/`（Next.js 會把 `/intake/` 308 成 `/intake`）。
+1. 準備 `apps/intake/.env.intake.production`（已 gitignore、chmod 600）。必填：`INTAKE_ENV=production`、`INTAKE_BASE_PATH=/intake`、
+   `INTAKE_PUBLIC_URL=https://cheerpsies.com/intake/`、`INTAKE_TRUST_PROXY=1`、`INTAKE_DATABASE_URL=sqlite:////data/intake.db`、
+   `INTAKE_SECRET_KEY`、`INTAKE_ENCRYPTION_KEY`、`INTAKE_HMAC_KEY`、Turnstile 兩個金鑰。
+   產生金鑰：`python -c "from cryptography.fernet import Fernet;print(Fernet.generate_key().decode())"`；其餘用 `secrets.token_urlsafe(48)`。
+2. 啟動（獨立專案 `cheerpsy-intake`，容器 `cheerpsy-intake`，只綁 `127.0.0.1:3101`）：
+   ```bash
+   docker compose -p cheerpsy-intake -f apps/intake/docker-compose.intake.yml up -d --build
+   ```
+   容器以非 root（uid 10001）、唯讀根檔案系統、`cap_drop: ALL` 執行，只有 `/data` 可寫。
+3. 建立管理員：
+   ```bash
+   docker compose -p cheerpsy-intake -f apps/intake/docker-compose.intake.yml exec -T intake \
+     python cli.py create-user --username admin --role admin --password-stdin < 密碼檔
+   ```
+4. Cloudflare Tunnel（需自行設定；放在主站 catch-all **之前**）：
+   ```yaml
+   - hostname: cheerpsies.com
+     path: ^/intake(/.*)?$
+     service: http://localhost:3101
+   ```
+5. **Turnstile**：在 Cloudflare 建 widget（網域 cheerpsies.com），把金鑰填入 `INTAKE_TURNSTILE_SITE_KEY`／`INTAKE_TURNSTILE_SECRET_KEY`，
+   並把 `INTAKE_TURNSTILE_REQUIRED=false` 改為 `true`（或刪掉該行），然後 `docker compose ... up -d` 重建容器。
+   在此之前表單**沒有**人機驗證，只靠頻率限制。
+6. 注意 HSTS：回應含 `Strict-Transport-Security`，瀏覽器會對整個 `cheerpsies.com` 記住（未加 includeSubDomains）。
+
+## 工作人員帳號
+- 管理員登入後在「帳號」頁新增行政／心理師（production 密碼至少 12 碼）。
+- 或用 CLI：`cli.py create-user --username X --role staff|therapist|admin --password-stdin`。
+- 重設密碼並登出該帳號所有裝置：`cli.py set-password --username X --password-stdin`。
+- 角色：admin／staff 看全部、搜尋、標記已處理、指派、CSV、列印、QR；admin 另有帳號與存取紀錄；
+  therapist 只看指派給自己的，其他一律 404。
+
+## 備份與還原
+- 自動備份在 volume 內 `/data/backups/intake-YYYYmmdd-HHMMSS.db`。這與資料庫在同一個 volume，**請定期複製到主機以外**：
+  `docker cp cheerpsy-intake:/data/backups ./intake-backups`（備份檔是加密資料，但仍請妥善保管；**金鑰要另外備份**，沒有金鑰就無法解密）。
+- 立即備份：`docker compose -p cheerpsy-intake -f apps/intake/docker-compose.intake.yml exec -T intake python cli.py backup`
+- 還原：
+  ```bash
+  F="docker compose -p cheerpsy-intake -f apps/intake/docker-compose.intake.yml"
+  $F stop
+  $F run --rm --no-deps intake sh -c 'cp /data/backups/intake-XXXX.db /data/intake.db && rm -f /data/intake.db-wal /data/intake.db-shm'
+  $F start
+  ```
+
+## 更換金鑰
+- **加密金鑰**：產生新金鑰，把 `INTAKE_ENCRYPTION_KEY` 改成 `新,舊`（逗號分隔）→ 重啟 →
+  `cli.py rotate-keys`（用新金鑰重新加密全部資料）→ 確認後把舊金鑰從清單移除並重啟。
+- **HMAC 金鑰**：改 `INTAKE_HMAC_KEY` → `cli.py reindex`（重建手機／身分證搜尋索引）→ 重啟。（每 IP 每日上限的歷史計數會歸零。）
+- **SECRET_KEY**：直接更換並重啟，僅影響尚未送出的登入表單。
+- 金鑰遺失＝資料無法解密。請把 env 檔另存到安全位置。
+
+## 舊資料遷移（明文 → 加密）
+舊版（無加密）資料庫：先備份，再 `cli.py migrate`（會自動產生 `*.pre-migrate-*.bak`（**含明文**，確認無誤後請刪除）、
+轉換、`VACUUM` 並清除 WAL）。可重複執行；新格式會顯示「已是最新格式」。
+
+## 表單
+- 單選欄位皆為下拉選單；出生日期為民國年／月／日下拉（日數隨月份與閏年調整）。
+- 縣市→鄉鎮市區連動，郵遞區號 3 碼自動帶入；資料在 `app/static/regions.json`（22 縣市、371 鄉鎮市區，隨專案提供、無外部 CDN）。
+  伺服器端再次驗證縣市／鄉鎮市區／郵遞區號組合（「台」自動視為「臺」）。
+- 手機版：單欄、控制項 ≥44px、輸入字級 16px、正確 inputmode／autocomplete、送出鈕固定於底部。

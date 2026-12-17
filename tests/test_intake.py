@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from app import schema
 from app.models import Submission
-from tests.conftest import csrf_of, login, make_app, submit
+from tests.conftest import VALID, bad_login, csrf_of, login, make_app, submit
 
 
 def count(app):
@@ -27,7 +27,7 @@ def test_submit_ok(app, public):
 
 
 def test_no_consent_blocked(app, public):
-    r = public.post("/submit", data={k: v for k, v in __import__("tests.conftest", fromlist=["VALID"]).VALID.items() if k != "consent"})
+    r = public.post("/submit", data={k: v for k, v in VALID.items() if k != "consent"})
     assert r.status_code == 400 and count(app) == 0
 
 
@@ -76,7 +76,7 @@ def test_rate_limit(tmp_path):
 
 
 def test_turnstile(tmp_path):
-    app = make_app(tmp_path, turnstile_enabled=True, turnstile_site_key="k", turnstile_secret="s", rate_limit_max=100)
+    app = make_app(tmp_path, turnstile_required=True, turnstile_site_key="k", turnstile_secret_key="s", rate_limit_max=100)
 
     async def fake(st, token, ip):
         return token == "good"
@@ -95,7 +95,7 @@ def test_honeypot(app, public):
 # ---- 工作人員端 ----
 def test_login_fail(app):
     c = TestClient(app, follow_redirects=False)
-    assert c.post("/staff/login", data={"username": "admin", "password": "bad"}).status_code == 401
+    assert bad_login(c, "admin", "bad").status_code == 401
 
 
 def test_list_masks_sensitive(app, public):
@@ -144,7 +144,7 @@ def test_processed_and_search_and_log(app, public):
     c.post("/staff/submissions/1/processed", data={"csrf": tok, "done": "1"})
     assert "已處理" in c.get("/staff/submissions/1").text
     assert "李四" in c.get("/staff/?q=李").text and "王小明" not in c.get("/staff/?q=李").text
-    assert "李四" in c.get("/staff/?q=0955").text
+    assert "李四" in c.get("/staff/?q=0955123456").text and "李四" not in c.get("/staff/?q=0955").text
     assert "王小明" not in c.get("/staff/?status=todo").text
     assert "王小明" in c.get("/staff/?status=done").text
     assert c.get("/staff/?q=%25").text.count("查看") == 0  # LIKE 萬用字元被跳脫

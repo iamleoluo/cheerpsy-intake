@@ -1,5 +1,5 @@
 {% extends "staff_base.html" %}{% block content %}
 <h1>存取紀錄（最近 300 筆）</h1>
 <div style="overflow-x:auto"><table class="t"><tr><th>時間</th><th>人員</th><th>動作</th><th>資料編號</th><th>備註</th><th>IP</th></tr>
-{% for l in logs %}<tr><td>{{ l.at|ldt }}</td><td>{{ users.get(l.user_id,'?') }}</td><td>{{ l.action }}</td><td>{{ l.submission_id or '' }}</td><td>{{ l.detail }}</td><td>{{ l.ip }}</td></tr>{% endfor %}</table></div>
+{% for l in logs %}<tr><td>{{ l.at|ldt }}</td><td>{{ users.get(l.user_id, '—') }}</td><td>{{ {'view':'查看單筆','print':'列印','export':'匯出CSV','assign':'指派變更','processed':'處理狀態','login_ok':'登入成功','login_fail':'登入失敗','login_blocked':'登入被鎖定','logout':'登出','user_create':'新增帳號'}.get(l.action, l.action) }}（{{ l.action }}）</td><td>{{ l.submission_id or '' }}</td><td>{{ l.detail }}</td><td>{{ l.ip }}</td></tr>{% endfor %}</table></div>
 {% endblock %}

@@ -1,0 +1,19 @@
+# 初診表單：獨立 compose 專案（與 Cheerpsy 完全無關：不同專案名、網路、volume、資料庫）
+#   docker compose -p cheerpsy-intake -f apps/intake/docker-compose.intake.yml up -d --build
+name: cheerpsy-intake
+services:
+  intake:
+    container_name: cheerpsy-intake
+    build: .
+    restart: unless-stopped
+    env_file: .env.intake.production        # gitignore、chmod 600；內含金鑰
+    ports: ["127.0.0.1:3101:8100"]          # 只綁本機；由 Cloudflare Tunnel 轉進來
+    volumes: [intake_data:/data]
+    read_only: true
+    tmpfs: ["/tmp:size=16m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    mem_limit: 512m
+volumes:
+  intake_data:

@@ -1,13 +1,13 @@
 {% extends "staff_base.html" %}{% block content %}
 <h1>{{ sub.name }} <span class="tag {{ 'ok' if sub.processed else 'todo' }}">{{ '已處理' if sub.processed else '未處理' }}</span></h1>
-<p class="noprint"><a class="btn sec" href="/staff/">返回</a> <a class="btn sec" href="/staff/submissions/{{ sub.id }}/print" target="_blank">列印</a></p>
+<p class="noprint"><a class="btn sec" href="{{ base }}/staff/">返回</a> <a class="btn sec" href="{{ base }}/staff/submissions/{{ sub.id }}/print" target="_blank">列印</a></p>
 <div class="card"><dl class="kv">{% for lab, val in rows %}<dt>{{ lab }}</dt><dd>{{ val }}</dd>{% endfor %}
 <dt>送出時間</dt><dd>{{ sub.created_at|ldt }}</dd><dt>同意個資告知</dt><dd>{{ sub.consent_at|ldt }}</dd>
 <dt>指派心理師</dt><dd>{{ users.get(sub.assigned_to, '未指派') }}</dd></dl></div>
 {% if me.role in ('admin','staff') %}
-<div class="card"><form method="post" action="/staff/submissions/{{ sub.id }}/processed"><input type="hidden" name="csrf" value="{{ csrf }}">
+<div class="card"><form method="post" action="{{ base }}/staff/submissions/{{ sub.id }}/processed"><input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="done" value="{{ '0' if sub.processed else '1' }}"><button class="btn">{{ '取消已處理' if sub.processed else '標記為已處理' }}</button></form></div>
-<div class="card"><form method="post" action="/staff/submissions/{{ sub.id }}/assign"><input type="hidden" name="csrf" value="{{ csrf }}">
+<div class="card"><form method="post" action="{{ base }}/staff/submissions/{{ sub.id }}/assign"><input type="hidden" name="csrf" value="{{ csrf }}">
 <label class="f">指派給心理師</label><select name="therapist_id"><option value="">（不指派）</option>
 {% for t in therapists %}<option value="{{ t.id }}" {{ 'selected' if sub.assigned_to==t.id }}>{{ t.display_name }}</option>{% endfor %}</select>
 <p><button class="btn">儲存指派</button></p></form></div>{% endif %}

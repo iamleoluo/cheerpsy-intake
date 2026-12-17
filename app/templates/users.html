@@ -2,9 +2,9 @@
 <h1>工作人員帳號</h1>
 <table class="t"><tr><th>帳號</th><th>名稱</th><th>角色</th></tr>
 {% for u in users %}<tr><td>{{ u.username }}</td><td>{{ u.display_name }}</td><td>{{ ROLE_LABELS[u.role] }}</td></tr>{% endfor %}</table>
-<form class="card" method="post" action="/staff/users"><input type="hidden" name="csrf" value="{{ csrf }}"><h2>新增帳號</h2>
+<form class="card" method="post" action="{{ base }}/staff/users"><input type="hidden" name="csrf" value="{{ csrf }}"><h2>新增帳號</h2>
 {% if error %}<p class="err">{{ error }}</p>{% endif %}
 <label class="f">帳號</label><input type="text" name="username"><label class="f">顯示名稱</label><input type="text" name="display_name">
-<label class="f">密碼（至少 10 碼）</label><input type="password" name="password" autocomplete="new-password">
+<label class="f">密碼（至少 {{ minlen }} 碼）</label><input type="password" name="password" autocomplete="new-password">
 <label class="f">角色</label><select name="role">{% for r in roles %}<option value="{{ r }}">{{ ROLE_LABELS[r] }}</option>{% endfor %}</select>
 <p><button class="btn">建立</button></p></form>{% endblock %}

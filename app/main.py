@@ -1,46 +1,86 @@
 import csv
+import hmac
 import io
+import ipaddress
+import re
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
 import qrcode
-from fastapi import Depends, FastAPI, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from itsdangerous import BadSignature, URLSafeTimedSerializer
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import schema
+from .backup import start_scheduler
 from .config import Settings
-from .db import make_session_factory
-from .models import ROLE_LABELS, ROLES, AccessLog, Submission, User
-from .security import RateLimiter, SessionCodec, hash_password, verify_password
+from .crypto import Vault
+from .db import make_session_factory, sqlite_path
+from .middleware import BodyLimit, SecurityHeaders
+from .models import ROLE_LABELS, ROLES, AccessLog, AuthSession, LoginAttempt, Submission, User, utcnow
+from .security import RateLimiter, hash_password, new_token, token_hash, verify_password
 
 BASE = Path(__file__).parent
 TZ = timezone(timedelta(hours=8))
 PAGE_SIZE = 30
 COOKIE = "intake_session"
+GENERIC_LOGIN_ERR = "帳號或密碼錯誤"
+LOCKED_ERR = "嘗試次數過多，請稍後再試"
 
 
 def local_dt(v):
     return v.replace(tzinfo=timezone.utc).astimezone(TZ).strftime("%Y-%m-%d %H:%M") if v else ""
 
 
+class Rec:
+    """解密後的單筆資料（名稱、日期為明文欄位，其餘來自加密 payload）。"""
+
+    def __init__(self, sub: Submission, data: dict):
+        self._s, self.data = sub, data
+
+    @property
+    def mobile(self) -> str:
+        return self.data.get("mobile", "")
+
+    def __getattr__(self, k):
+        return getattr(self._s, k)
+
+
+def lock_delay_minutes(n: int, threshold: int) -> int:
+    """失敗 n 次、門檻 threshold：之後鎖 5、10、20、40、60（上限）分鐘。"""
+    return min(5 * 2 ** (n - threshold), 60) if n >= threshold else 0
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
-    st = settings or Settings.from_env()
-    app = FastAPI(title="初診個人資料表", docs_url=None, redoc_url=None, openapi_url=None)
+    st = (settings or Settings.from_env()).finalize()
+    base = st.base_path
+    app = FastAPI(title="初診個人資料表", docs_url=None, redoc_url=None, openapi_url=None,
+                  redirect_slashes=False)
     app.state.settings = st
     app.state.sf = make_session_factory(st.database_url)
+    enc_key, mac_key = st.derived_keys()
+    vault = app.state.vault = Vault(enc_key, mac_key)
     app.state.submit_limiter = RateLimiter(st.rate_limit_max, st.rate_limit_window)
-    app.state.login_limiter = RateLimiter(st.login_rate_max, st.login_rate_window)
-    app.state.codec = SessionCodec(st.secret_key, st.session_max_age)
+    app.state.login_serializer = URLSafeTimedSerializer(st.secret_key, salt="intake-login-form")
     app.state.turnstile_verify = verify_turnstile  # 測試可替換
+    dbp = sqlite_path(st.database_url)
+    if st.backup_enabled and dbp:
+        start_scheduler(dbp, st.backup_dir, st.backup_keep, st.backup_interval)
+
     tpl = Jinja2Templates(directory=str(BASE / "templates"))
     tpl.env.filters["ldt"] = local_dt
-    tpl.env.globals.update(schema=schema, ROLE_LABELS=ROLE_LABELS, clinic=st.clinic_name)
-    app.mount("/static", StaticFiles(directory=str(BASE / "static")), name="static")
+    tpl.env.globals.update(schema=schema, ROLE_LABELS=ROLE_LABELS, clinic=st.clinic_name, base=base)
+    app.mount(base + "/static", StaticFiles(directory=str(BASE / "static")), name="static")
+    app.add_middleware(BodyLimit, limit=st.max_body_bytes)
+    app.add_middleware(SecurityHeaders, static_prefix=base + "/static", hsts=st.production)
+
+    router = APIRouter()
 
     def get_db(request: Request):
         db = request.app.state.sf()
@@ -50,60 +90,88 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             db.close()
 
     def client_ip(request: Request) -> str:
-        if st.trust_proxy:
-            h = request.headers
-            ip = h.get("cf-connecting-ip") or (h.get("x-forwarded-for") or "").split(",")[0].strip()
-            if ip:
-                return ip
+        if st.trust_proxy:  # 容器只聽 127.0.0.1、位於 Cloudflare Tunnel 之後，CF-Connecting-IP 可信
+            raw = (request.headers.get("cf-connecting-ip") or "").strip()
+            try:
+                return str(ipaddress.ip_address(raw))
+            except ValueError:
+                pass
         return request.client.host if request.client else "unknown"
 
     def today() -> date:
         return datetime.now(TZ).date()
 
     def render(request, name, _code=200, **ctx):
-        r = tpl.TemplateResponse(request, name, ctx, status_code=_code)
-        r.headers["Cache-Control"] = "no-store"
-        return r
+        return tpl.TemplateResponse(request, name, ctx, status_code=_code)
+
+    def redirect(path: str) -> RedirectResponse:
+        return RedirectResponse(base + path, 303)
+
+    def audit(db, action, user_id=None, sid=None, detail="", ip=""):
+        db.add(AccessLog(user_id=user_id, submission_id=sid, action=action, detail=detail[:200], ip=ip))
+
+    def to_rec(sub: Submission) -> Rec:
+        return Rec(sub, vault.decrypt(sub.payload_enc))
 
     # ---------------- 公開端：只能送出 ----------------
     def form_ctx(values=None, errors=None):
-        return dict(v=values or {}, errors=errors or {}, today=today(),
-                    ts_on=st.turnstile_enabled, ts_key=st.turnstile_site_key)
+        v = values or {}
+        city = schema_norm(v.get("city", ""))
+        return dict(v=v, errors=errors or {}, today=today(), ts_on=st.turnstile_enforced,
+                    ts_key=st.turnstile_site_key, roc_now=today().year - 1911,
+                    districts=list(schema.REGIONS.get(city, {})))
 
-    @app.get("/", response_class=HTMLResponse)
-    def form_page(request: Request):
+    def schema_norm(s):
+        from .regions import norm
+        return norm(s)
+
+    async def form_page(request: Request):
         return render(request, "form.html", **form_ctx())
 
-    @app.post("/submit", response_class=HTMLResponse)
+    router.add_api_route("/", form_page, methods=["GET"], response_class=HTMLResponse)
+    if base:
+        app.add_api_route(base, form_page, methods=["GET"], response_class=HTMLResponse)
+
+    @router.post("/submit", response_class=HTMLResponse)
     async def submit(request: Request, db: Session = Depends(get_db)):
+        ip = client_ip(request)
         raw = await request.form()
-        if not request.app.state.submit_limiter.allow(client_ip(request)):
+        if not request.app.state.submit_limiter.allow(ip):
             return render(request, "message.html", 429, title="送出太頻繁",
                           msg="您送出的次數過多，請稍後再試，或洽櫃台人員協助。")
         if raw.get("website"):  # honeypot：假裝成功
-            return RedirectResponse("/thanks", 303)
-        if st.turnstile_enabled and not await request.app.state.turnstile_verify(
-                st, raw.get("cf-turnstile-response", ""), client_ip(request)):
-            return render(request, "form.html", 400, **form_ctx(dict(raw), {"_": "人機驗證失敗，請重試"}))
+            return redirect("/thanks")
         values = {k: raw.get(k, "") for k in raw.keys() if k != "referral"}
         values["referral"] = raw.getlist("referral")
+        if st.turnstile_enforced and not await request.app.state.turnstile_verify(
+                st, raw.get("cf-turnstile-response", ""), ip):  # fail closed
+            return render(request, "form.html", 400, **form_ctx(values, {"_": "人機驗證失敗，請重新整理後再試"}))
+        iph = vault.blind("ip", ip)
+        since = utcnow() - timedelta(days=1)
+        n = db.execute(select(Submission.id).where(Submission.ip_hash == iph,
+                                                   Submission.created_at >= since)).all()
+        if len(n) >= st.daily_limit:
+            return render(request, "message.html", 429, title="今日送出次數已達上限",
+                          msg="請洽櫃台人員協助。")
         if not raw.get("consent"):
             return render(request, "form.html", 400,
                           **form_ctx(values, {"consent": "須勾選同意個資蒐集告知才能送出"}))
         data, errors = schema.validate(values, today())
         if errors:
             return render(request, "form.html", 400, **form_ctx(values, errors))
-        name, mobile = data.pop("name"), data.pop("mobile")
-        db.add(Submission(form_date=today(), name=name, mobile=mobile, data=data,
-                          consent_at=datetime.now(timezone.utc).replace(tzinfo=None)))
+        name = data.pop("name")
+        db.add(Submission(form_date=today(), name=name, payload_enc=vault.encrypt(data),
+                          mobile_idx=vault.blind("mobile", data["mobile"]),
+                          id_idx=vault.blind("id", data["id_number"]), ip_hash=iph,
+                          consent_at=utcnow()))
         db.commit()
-        return RedirectResponse("/thanks", 303)
+        return redirect("/thanks")
 
-    @app.get("/thanks", response_class=HTMLResponse)
+    @router.get("/thanks", response_class=HTMLResponse)
     def thanks(request: Request):
         return render(request, "message.html", title="已收到", msg="已收到您的資料，請告知櫃台人員。謝謝！")
 
-    @app.get("/healthz")
+    @router.get("/healthz")
     def healthz():
         return {"ok": True}
 
@@ -112,17 +180,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         def __init__(self, user, csrf):
             self.user, self.csrf = user, csrf
 
+    def load_session(db: Session, token: str | None):
+        if not token:
+            return None
+        s = db.execute(select(AuthSession).where(AuthSession.token_hash == token_hash(token))).scalar_one_or_none()
+        if not s:
+            return None
+        now = utcnow()
+        if (now - s.last_seen).total_seconds() > st.session_idle or \
+                (now - s.created_at).total_seconds() > st.session_absolute:
+            db.delete(s)
+            db.commit()
+            return None
+        if (now - s.last_seen).total_seconds() > 30:
+            s.last_seen = now
+            db.commit()
+        return s
+
     def current(request: Request, db: Session = Depends(get_db)) -> Ctx:
-        s = request.app.state.codec.decode(request.cookies.get(COOKIE))
-        user = db.get(User, s["uid"]) if s else None
+        s = load_session(db, request.cookies.get(COOKIE))
+        user = db.get(User, s.user_id) if s else None
         if not user or not user.active:
-            raise HTTPException(303, headers={"Location": "/staff/login"})
-        request.state.csrf = s["csrf"]
-        return Ctx(user, s["csrf"])
+            raise HTTPException(303, headers={"Location": base + "/staff/login"})
+        return Ctx(user, s.csrf)
 
     async def check_csrf(request: Request, c: Ctx = Depends(current)) -> Ctx:
         form = await request.form()
-        if form.get("csrf") != c.csrf:
+        if not hmac.compare_digest(str(form.get("csrf") or ""), c.csrf):
             raise HTTPException(403, "CSRF 驗證失敗")
         return c
 
@@ -137,7 +221,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return c
 
     def post_admin_staff(c: Ctx = Depends(check_csrf)) -> Ctx:
-        return c  # 角色檢查在取得「可見資料」之後（見 require_staff_role），避免洩漏資料是否存在
+        return c  # 角色檢查在取得「可見資料」之後（require_staff_role），避免洩漏資料是否存在
 
     def require_staff_role(c: Ctx):
         if c.user.role not in ("admin", "staff"):
@@ -145,10 +229,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     def post_admin(c: Ctx = Depends(check_csrf)) -> Ctx:
         return need_admin(c)
-
-    def log(db, c: Ctx, request, action, sid=None, detail=""):
-        db.add(AccessLog(user_id=c.user.id, submission_id=sid, action=action,
-                         detail=detail[:200], ip=client_ip(request)))
 
     def visible_query(c: Ctx):
         q = select(Submission)
@@ -165,43 +245,98 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def staff_render(request, c, name, _code=200, **ctx):
         return render(request, name, _code, me=c.user, csrf=c.csrf, **ctx)
 
-    @app.exception_handler(HTTPException)
-    async def http_exc(request: Request, exc: HTTPException):
+    @app.exception_handler(StarletteHTTPException)
+    async def http_exc(request: Request, exc: StarletteHTTPException):
         if exc.status_code == 303:
             return RedirectResponse(exc.headers["Location"], 303)
-        return render(request, "message.html", exc.status_code, title=str(exc.status_code), msg=str(exc.detail))
+        msg = {404: "找不到資料"}.get(exc.status_code, str(exc.detail))
+        return render(request, "message.html", exc.status_code, title=str(exc.status_code), msg=msg)
 
-    @app.get("/staff/login", response_class=HTMLResponse)
+    # ---- 登入 ----
+    def login_form(request, code=200, error=""):
+        return render(request, "login.html", code, error=error,
+                      lt=request.app.state.login_serializer.dumps(new_token()))
+
+    @router.get("/staff/login", response_class=HTMLResponse)
     def login_page(request: Request):
-        return render(request, "login.html", error="")
+        return login_form(request)
 
-    @app.post("/staff/login")
-    def login(request: Request, username: str = Form(""), password: str = Form(""),
+    def failures(db, col, value, window_start):
+        return db.execute(select(LoginAttempt.at).where(col == value, LoginAttempt.success.is_(False),
+                                                        LoginAttempt.at >= window_start)
+                          .order_by(LoginAttempt.at)).scalars().all()
+
+    def is_locked(db, username: str, ip: str) -> bool:
+        now = utcnow()
+        start = now - timedelta(seconds=st.login_fail_window)
+        last_ok = db.execute(select(LoginAttempt.at).where(LoginAttempt.username == username,
+                                                           LoginAttempt.success.is_(True))
+                             .order_by(LoginAttempt.at.desc()).limit(1)).scalar_one_or_none()
+        acct = failures(db, LoginAttempt.username, username, max(start, last_ok) if last_ok else start)
+        ipf = failures(db, LoginAttempt.ip, ip, start)
+        for fl, th in ((acct, st.login_fail_account), (ipf, st.login_fail_ip)):
+            d = lock_delay_minutes(len(fl), th)
+            if d and now < fl[-1] + timedelta(minutes=d):
+                return True
+        return False
+
+    @router.post("/staff/login")
+    def login(request: Request, username: str = Form(""), password: str = Form(""), lt: str = Form(""),
               db: Session = Depends(get_db)):
-        if not request.app.state.login_limiter.allow(client_ip(request)):
-            return render(request, "login.html", 429, error="嘗試次數過多，請稍後再試")
-        user = db.execute(select(User).where(User.username == username.strip())).scalar_one_or_none()
-        if not user or not user.active or not verify_password(password, user.password_hash):
-            return render(request, "login.html", 401, error="帳號或密碼錯誤")
-        token, _ = request.app.state.codec.encode(user.id)
-        r = RedirectResponse("/staff/", 303)
-        r.set_cookie(COOKIE, token, httponly=True, samesite="lax", secure=st.cookie_secure,
-                     max_age=st.session_max_age, path="/")
+        ip = client_ip(request)
+        username = username.strip()[:50]
+        try:
+            request.app.state.login_serializer.loads(lt, max_age=3600)
+        except BadSignature:
+            return login_form(request, 400, "頁面逾時，請重新輸入")
+        if is_locked(db, username.lower(), ip):
+            audit(db, "login_blocked", None, None, f"帳號:{username}", ip)
+            db.commit()
+            return login_form(request, 429, LOCKED_ERR)
+        user = db.execute(select(User).where(User.username == username)).scalar_one_or_none()
+        ok = verify_password(password, user.password_hash if user else None) and bool(user and user.active)
+        db.add(LoginAttempt(username=username.lower(), ip=ip, success=ok))
+        if not ok:
+            audit(db, "login_fail", user.id if user else None, None, f"帳號:{username}", ip)
+            db.commit()
+            return login_form(request, 401, GENERIC_LOGIN_ERR)
+        old = request.cookies.get(COOKIE)  # 登入時更換 session：舊的一律作廢
+        if old:
+            for s in db.execute(select(AuthSession).where(AuthSession.token_hash == token_hash(old))).scalars():
+                db.delete(s)
+        token = new_token()
+        db.add(AuthSession(token_hash=token_hash(token), user_id=user.id, csrf=new_token()))
+        audit(db, "login_ok", user.id, None, "", ip)
+        db.commit()
+        r = redirect("/staff/")
+        r.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=st.session_cookie_secure,
+                     max_age=st.session_absolute, path=st.cookie_path)
         return r
 
-    @app.post("/staff/logout")
-    def logout(c: Ctx = Depends(check_csrf)):
-        r = RedirectResponse("/staff/login", 303)
-        r.delete_cookie(COOKIE, path="/")
+    @router.post("/staff/logout")
+    def logout(request: Request, c: Ctx = Depends(check_csrf), db: Session = Depends(get_db)):
+        tok = request.cookies.get(COOKIE)
+        for s in db.execute(select(AuthSession).where(AuthSession.token_hash == token_hash(tok or ""))).scalars():
+            db.delete(s)
+        audit(db, "logout", c.user.id, None, "", client_ip(request))
+        db.commit()
+        r = redirect("/staff/login")
+        r.delete_cookie(COOKIE, path=st.cookie_path)
         return r
 
+    # ---- 列表／搜尋 ----
     def filtered(db, c, q, d1, d2, status):
         stmt = visible_query(c)
-        q = (q or "").strip()
+        q = (q or "").strip()[:60]
         if q:
             esc = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            stmt = stmt.where(or_(Submission.name.like(f"%{esc}%", escape="\\"),
-                                  Submission.mobile.like(f"%{esc}%", escape="\\")))
+            conds = [Submission.name.like(f"%{esc}%", escape="\\")]
+            digits = re.sub(r"[\s\-]", "", q)
+            if re.fullmatch(r"09\d{8}", digits):
+                conds.append(Submission.mobile_idx == vault.blind("mobile", digits))
+            if re.fullmatch(r"[A-Za-z0-9]{6,20}", q):
+                conds.append(Submission.id_idx == vault.blind("id", q.upper()))
+            stmt = stmt.where(or_(*conds))
         for val, op in ((d1, "ge"), (d2, "le")):
             try:
                 dv = date.fromisoformat(val) if val else None
@@ -215,56 +350,60 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             stmt = stmt.where(Submission.processed.is_(True))
         return stmt.order_by(Submission.created_at.desc(), Submission.id.desc())
 
-    @app.get("/staff/", response_class=HTMLResponse)
+    def users_by_role(db, role):
+        return db.execute(select(User).where(User.role == role, User.active.is_(True))
+                          .order_by(User.display_name)).scalars().all()
+
+    def user_names(db):
+        return {u.id: u.display_name for u in db.execute(select(User)).scalars()}
+
+    @router.get("/staff/", response_class=HTMLResponse)
+    @router.get("/staff", response_class=HTMLResponse)
     def listing(request: Request, q: str = "", d1: str = "", d2: str = "", status: str = "",
                 page: int = 1, c: Ctx = Depends(current), db: Session = Depends(get_db)):
         page = max(page, 1)
         rows = db.execute(filtered(db, c, q, d1, d2, status).limit(PAGE_SIZE + 1)
                           .offset((page - 1) * PAGE_SIZE)).scalars().all()
-        users = {u.id: u.display_name for u in db.execute(select(User)).scalars()}
-        therapists = [u for u in users_by_role(db, "therapist")]
-        return staff_render(request, c, "list.html", rows=rows[:PAGE_SIZE], more=len(rows) > PAGE_SIZE,
-                            page=page, q=q, d1=d1, d2=d2, status=status, users=users,
-                            therapists=therapists, mask_id=schema.mask_id, mask_phone=schema.mask_phone)
+        return staff_render(request, c, "list.html", rows=[to_rec(s) for s in rows[:PAGE_SIZE]],
+                            more=len(rows) > PAGE_SIZE, page=page, q=q, d1=d1, d2=d2, status=status,
+                            users=user_names(db), mask_id=schema.mask_id, mask_phone=schema.mask_phone)
 
-    def users_by_role(db, role):
-        return db.execute(select(User).where(User.role == role, User.active.is_(True))
-                          .order_by(User.display_name)).scalars().all()
-
-    @app.get("/staff/submissions/{sid}", response_class=HTMLResponse)
+    @router.get("/staff/submissions/{sid}", response_class=HTMLResponse)
     def detail(sid: int, request: Request, c: Ctx = Depends(current), db: Session = Depends(get_db)):
         sub = get_visible(db, c, sid)
-        log(db, c, request, "view", sid)
+        audit(db, "view", c.user.id, sid, "", client_ip(request))
         db.commit()
-        rows = [(lab, schema.display_value(sub, k)) for k, lab in schema.EXPORT_FIELDS]
-        return staff_render(request, c, "detail.html", sub=sub, rows=rows,
-                            therapists=users_by_role(db, "therapist"),
-                            users={u.id: u.display_name for u in db.execute(select(User)).scalars()})
+        rec = to_rec(sub)
+        rows = [(lab, schema.display_value(rec, k)) for k, lab in schema.EXPORT_FIELDS]
+        return staff_render(request, c, "detail.html", sub=rec, rows=rows,
+                            therapists=users_by_role(db, "therapist"), users=user_names(db))
 
-    @app.get("/staff/submissions/{sid}/print", response_class=HTMLResponse)
+    @router.get("/staff/submissions/{sid}/print", response_class=HTMLResponse)
     def print_page(sid: int, request: Request, c: Ctx = Depends(current), db: Session = Depends(get_db)):
         sub = get_visible(db, c, sid)
-        log(db, c, request, "print", sid)
+        audit(db, "print", c.user.id, sid, "", client_ip(request))
         db.commit()
-        return staff_render(request, c, "print.html", sub=sub, d=sub.data, dv=lambda k: schema.display_value(sub, k))
+        rec = to_rec(sub)
+        return staff_render(request, c, "print.html", sub=rec, d=rec.data, dv=lambda k: schema.display_value(rec, k))
 
-    @app.post("/staff/submissions/{sid}/processed")
+    @router.post("/staff/submissions/{sid}/processed")
     def set_processed(sid: int, request: Request, done: str = Form("1"), c: Ctx = Depends(post_admin_staff),
                       db: Session = Depends(get_db)):
         sub = get_visible(db, c, sid)
         require_staff_role(c)
         sub.processed = done == "1"
         sub.processed_by = c.user.id if sub.processed else None
-        sub.processed_at = datetime.now(timezone.utc).replace(tzinfo=None) if sub.processed else None
-        log(db, c, request, "processed", sid, "已處理" if sub.processed else "取消已處理")
+        sub.processed_at = utcnow() if sub.processed else None
+        audit(db, "processed", c.user.id, sid, "已處理" if sub.processed else "取消已處理", client_ip(request))
         db.commit()
-        return RedirectResponse(f"/staff/submissions/{sid}", 303)
+        return redirect(f"/staff/submissions/{sid}")
 
-    @app.post("/staff/submissions/{sid}/assign")
+    @router.post("/staff/submissions/{sid}/assign")
     def assign(sid: int, request: Request, therapist_id: str = Form(""), c: Ctx = Depends(post_admin_staff),
                db: Session = Depends(get_db)):
         sub = get_visible(db, c, sid)
         require_staff_role(c)
+        before = sub.assigned_to
         if therapist_id:
             t = db.get(User, int(therapist_id)) if therapist_id.isdigit() else None
             if not t or t.role != "therapist" or not t.active:
@@ -272,14 +411,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             sub.assigned_to = t.id
         else:
             sub.assigned_to = None
-        log(db, c, request, "assign", sid, f"→ {sub.assigned_to}")
+        audit(db, "assign", c.user.id, sid, f"{before} → {sub.assigned_to}", client_ip(request))
         db.commit()
-        return RedirectResponse(f"/staff/submissions/{sid}", 303)
+        return redirect(f"/staff/submissions/{sid}")
 
     def neutralize(v: str) -> str:  # CSV 公式注入防護
         return "'" + v if v and v[0] in "=+-@\t\r" else v
 
-    @app.get("/staff/export.csv")
+    @router.get("/staff/export.csv")
     def export_csv(request: Request, q: str = "", d1: str = "", d2: str = "", status: str = "",
                    c: Ctx = Depends(need_admin_or_staff), db: Session = Depends(get_db)):
         rows = db.execute(filtered(db, c, q, d1, d2, status)).scalars().all()
@@ -287,33 +426,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         w = csv.writer(buf)
         w.writerow([lab for _, lab in schema.EXPORT_FIELDS] + ["已處理"])
         for s in rows:
-            w.writerow([neutralize(schema.display_value(s, k)) for k, _ in schema.EXPORT_FIELDS]
+            rec = to_rec(s)
+            w.writerow([neutralize(schema.display_value(rec, k)) for k, _ in schema.EXPORT_FIELDS]
                        + ["是" if s.processed else "否"])
-        log(db, c, request, "export", None, f"{len(rows)} 筆")
+        audit(db, "export", c.user.id, None, f"{len(rows)} 筆", client_ip(request))
         db.commit()
         return Response("﻿" + buf.getvalue(), media_type="text/csv; charset=utf-8",
-                        headers={"Content-Disposition": 'attachment; filename="intake.csv"',
-                                 "Cache-Control": "no-store"})
+                        headers={"Content-Disposition": 'attachment; filename="intake.csv"'})
 
-    @app.get("/staff/qr", response_class=HTMLResponse)
+    @router.get("/staff/qr", response_class=HTMLResponse)
     def qr_page(request: Request, c: Ctx = Depends(need_admin_or_staff)):
-        return staff_render(request, c, "qr.html", url=st.public_form_url)
+        return staff_render(request, c, "qr.html", url=st.public_url)
 
-    @app.get("/staff/qr.png")
+    @router.get("/staff/qr.png")
     def qr_png(c: Ctx = Depends(need_admin_or_staff)):
-        img = qrcode.make(st.public_form_url, box_size=12, border=4,
+        img = qrcode.make(st.public_url, box_size=12, border=4,
                           error_correction=qrcode.constants.ERROR_CORRECT_M)
         buf = io.BytesIO()
         img.save(buf, format="PNG")
         return Response(buf.getvalue(), media_type="image/png",
                         headers={"Content-Disposition": 'attachment; filename="intake-qr.png"'})
 
-    @app.get("/staff/users", response_class=HTMLResponse)
+    @router.get("/staff/users", response_class=HTMLResponse)
     def users_page(request: Request, c: Ctx = Depends(need_admin), db: Session = Depends(get_db)):
         us = db.execute(select(User).order_by(User.id)).scalars().all()
-        return staff_render(request, c, "users.html", users=us, roles=ROLES, error="")
+        return staff_render(request, c, "users.html", users=us, roles=ROLES, error="", minlen=st.min_password_len)
 
-    @app.post("/staff/users")
+    @router.post("/staff/users")
     def create_user(request: Request, username: str = Form(""), display_name: str = Form(""),
                     password: str = Form(""), role: str = Form(""), c: Ctx = Depends(post_admin),
                     db: Session = Depends(get_db)):
@@ -321,34 +460,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         err = ""
         if not username or not display_name.strip() or role not in ROLES:
             err = "請完整填寫"
-        elif len(password) < 10:
-            err = "密碼至少 10 碼"
+        elif len(password) < st.min_password_len:
+            err = f"密碼至少 {st.min_password_len} 碼"
         elif db.execute(select(User).where(User.username == username)).first():
             err = "帳號已存在"
         if err:
             us = db.execute(select(User).order_by(User.id)).scalars().all()
-            return staff_render(request, c, "users.html", 400, users=us, roles=ROLES, error=err)
+            return staff_render(request, c, "users.html", 400, users=us, roles=ROLES, error=err,
+                                minlen=st.min_password_len)
         db.add(User(username=username, display_name=display_name.strip(),
                     password_hash=hash_password(password), role=role))
+        audit(db, "user_create", c.user.id, None, f"{username} ({role})", client_ip(request))
         db.commit()
-        return RedirectResponse("/staff/users", 303)
+        return redirect("/staff/users")
 
-    @app.get("/staff/access-log", response_class=HTMLResponse)
+    @router.get("/staff/access-log", response_class=HTMLResponse)
     def access_log(request: Request, c: Ctx = Depends(need_admin), db: Session = Depends(get_db)):
         logs = db.execute(select(AccessLog).order_by(AccessLog.id.desc()).limit(300)).scalars().all()
-        users = {u.id: u.display_name for u in db.execute(select(User)).scalars()}
-        return staff_render(request, c, "access_log.html", logs=logs, users=users)
+        return staff_render(request, c, "access_log.html", logs=logs, users=user_names(db))
 
+    app.include_router(router, prefix=base)
     return app
 
 
 async def verify_turnstile(st: Settings, token: str, ip: str) -> bool:
-    if not token:
+    if not token or not st.turnstile_secret_key:
         return False
     try:
         async with httpx.AsyncClient(timeout=5) as cl:
             r = await cl.post("https://challenges.cloudflare.com/turnstile/v0/siteverify",
-                              data={"secret": st.turnstile_secret, "response": token, "remoteip": ip})
+                              data={"secret": st.turnstile_secret_key, "response": token, "remoteip": ip})
         return bool(r.json().get("success"))
     except Exception:
         return False
