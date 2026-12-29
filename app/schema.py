@@ -10,10 +10,12 @@ NATIONALITIES = ["本國", "外國"]
 CONTACT_TIMES = ["早上", "下午", "晚上", "其他"]
 EDUCATIONS = ["不識字", "小學", "中學", "高中／職", "專科", "大學", "研究所以上"]
 MARRIAGES = ["已婚", "未婚"]
+COUPLE_CHOICES = ["是", "否"]
 OCCUPATIONS = ["軍", "公", "教", "商", "工", "農", "林", "漁", "牧", "製造業",
                "自由業", "運輸業", "服務業", "醫療業", "家管", "學生", "無", "其他"]
 REFERRALS = ["親友介紹", "他院所轉介", "自行前來", "被指定治療所",
              "媒體（報紙電視廣播網路）", "本治療所員工推薦"]
+from .couple import norm_name  # noqa: E402
 from .regions import CITIES, REGIONS  # noqa: E402,F401
 RELATIONS = ["父親", "母親", "配偶", "子女", "兄弟姊妹", "祖父母", "朋友", "同事", "其他"]
 
@@ -23,6 +25,7 @@ EXPORT_FIELDS = [
     ("nationality", "國籍"), ("id_number", "身分證號／居留證／護照號碼"),
     ("home_phone", "電話(宅)"), ("mobile", "電話(手機)"), ("contact_time", "最適聯絡時間"),
     ("address", "地址"), ("email", "e-mail"), ("education", "教育程度"), ("marriage", "婚姻"),
+    ("couple_case", "是否有伴侶案"), ("partner_name", "伴侶姓名"),
     ("occupation", "職業"), ("ec_name", "緊急通知人姓名"), ("ec_relation", "緊急通知人關係"),
     ("ec_home_phone", "緊急通知人電話(宅)"), ("ec_mobile", "緊急通知人電話(手機)"),
     ("referral", "如何知道慈恩"), ("complaint", COMPLAINT_LABEL),
@@ -154,6 +157,18 @@ def validate(form: dict, today: date) -> tuple[dict, dict]:
     text("occupation_other", "職業（其他）", 30)
     if d.get("occupation") != "其他":
         d["occupation_other"] = ""
+
+    # 伴侶案（選填）：選「是」才需要填伴侶姓名（伴侶案的另一方，本身也是本系統的個案）
+    one_of("couple_case", COUPLE_CHOICES, "是否有伴侶案", required=False)
+    text("partner_name", "伴侶姓名", 30)
+    if d.get("couple_case") == "是":
+        if not d["partner_name"]:
+            e["partner_name"] = "有伴侶案請填寫伴侶姓名"
+        elif d["partner_name"] and norm_name(d["partner_name"]) == norm_name(g("name")):
+            e["partner_name"] = "伴侶姓名不可與本人姓名相同"
+    else:
+        d["partner_name"] = ""
+        e.pop("partner_name", None)
 
     text("ec_name", "緊急聯絡人姓名", 30, True)
     one_of("ec_relation", RELATIONS, "與緊急通知人的關係", required=False)

@@ -11,10 +11,11 @@
 <tr><th>地址</th><td colspan="3">{{ dv('address') }}</td></tr>
 <tr><th>e-mail</th><td colspan="3">{{ d.email }}</td></tr>
 <tr><th>教育程度</th><td>{{ d.education }}</td><th>婚姻</th><td>{{ d.marriage }}</td></tr>
+{% if d.get('couple_case') == '是' %}<tr><th>伴侶案</th><td colspan="3">有伴侶案　伴侶姓名：{{ d.get('partner_name') }}</td></tr>{% endif %}
 <tr><th>職業</th><td colspan="3">{{ dv('occupation') }}</td></tr>
 <tr><th>緊急聯絡人</th><td>{{ d.ec_name }}（{{ dv('ec_relation') }}）</td><th>電話</th><td>宅：{{ dv('ec_home_phone') }}　手機：{{ d.ec_mobile }}</td></tr>
 <tr><th>如何知道慈恩</th><td colspan="3">{{ dv('referral') }}</td></tr>
 <tr><th class="long">{{ schema.COMPLAINT_LABEL }}</th><td colspan="3" class="pre">{{ d.complaint }}</td></tr>
 </table>
-<div class="soap"><div class="soap-title">SOAP紀錄</div></div>
+<div class="soap"><div class="soap-title">SOAP紀錄<span class="soap-by">{% if prac %}{{ prac.title }} {{ prac.name }}{% else %}心理師／社工師：<span class="blank"></span>{% endif %}</span></div></div>
 </div>{% endblock %}

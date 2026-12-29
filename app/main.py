@@ -17,14 +17,15 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import schema
+from . import couple, schema
 from .backup import start_scheduler
 from .config import Settings
 from .crypto import Vault
 from .db import make_session_factory, sqlite_path
 from .middleware import BodyLimit, SecurityHeaders
 from .netident import ServerNetwork, fetch_server_ips, normalize_ip, start_refresher
-from .models import ROLE_LABELS, ROLES, AccessLog, AuthSession, LoginAttempt, Submission, User, utcnow
+from .models import (ROLE_LABELS, ROLES, TITLES, AccessLog, AuthSession, LoginAttempt, Practitioner, Submission,
+                     User, utcnow)
 from .security import FailureLimiter, hash_password, new_token, token_hash, verify_password
 
 BASE = Path(__file__).parent
@@ -91,7 +92,7 @@ def create_app(settings: Settings | None = None, server_ip_lookup=None) -> FastA
 
     tpl = Jinja2Templates(directory=str(BASE / "templates"))
     tpl.env.filters["ldt"] = local_dt
-    tpl.env.globals.update(schema=schema, ROLE_LABELS=ROLE_LABELS, clinic=st.clinic_name, base=base)
+    tpl.env.globals.update(schema=schema, ROLE_LABELS=ROLE_LABELS, TITLES=TITLES, clinic=st.clinic_name, base=base)
     app.mount(base + "/static", StaticFiles(directory=str(BASE / "static")), name="static")
     app.add_middleware(BodyLimit, limit=st.max_body_bytes)
     app.add_middleware(SecurityHeaders, static_prefix=base + "/static", hsts=st.production)
@@ -223,6 +224,8 @@ def create_app(settings: Settings | None = None, server_ip_lookup=None) -> FastA
                           form_date=today(), name=name, payload_enc=vault.encrypt(data),
                           mobile_idx=vault.blind("mobile", data["mobile"] or data["home_area"] + data["home_phone"]),
                           id_idx=vault.blind("id", data["id_number"]), ip_hash=iph,
+                          partner_idx=vault.blind("partner", couple.norm_name(data["partner_name"]))
+                          if data.get("partner_name") else None,
                           consent_at=utcnow()))
         db.commit()
         return redirect("/thanks")
@@ -417,6 +420,22 @@ def create_app(settings: Settings | None = None, server_ip_lookup=None) -> FastA
     def user_names(db):
         return {u.id: u.display_name for u in db.execute(select(User)).scalars()}
 
+    def practitioner_map(db):
+        return {p.id: p for p in db.execute(select(Practitioner)).scalars()}
+
+    def assignee_label(sub, pmap, users):
+        """列表／明細用：心理師/社工師的顯示（職稱＋姓名）；舊的登入帳號指派則顯示帳號名稱。"""
+        p = pmap.get(sub.practitioner_id)
+        if p:
+            return f"{p.title} {p.name}"
+        if sub.assigned_to and users.get(sub.assigned_to):
+            return f"{users[sub.assigned_to]}（登入帳號）"
+        return ""
+
+    def active_practitioners(db):
+        return db.execute(select(Practitioner).where(Practitioner.active.is_(True))
+                          .order_by(Practitioner.name)).scalars().all()
+
     @router.get("/staff/", response_class=HTMLResponse)
     @router.get("/staff", response_class=HTMLResponse)
     def listing(request: Request, q: str = "", d1: str = "", d2: str = "", status: str = "",
@@ -426,7 +445,8 @@ def create_app(settings: Settings | None = None, server_ip_lookup=None) -> FastA
                           .offset((page - 1) * PAGE_SIZE)).scalars().all()
         return staff_render(request, c, "list.html", rows=[to_rec(s) for s in rows[:PAGE_SIZE]],
                             more=len(rows) > PAGE_SIZE, page=page, q=q, d1=d1, d2=d2, status=status,
-                            users=user_names(db), mask_id=schema.mask_id, mask_phone=schema.mask_phone)
+                            users=user_names(db), pmap=practitioner_map(db), label=assignee_label,
+                            mask_id=schema.mask_id, mask_phone=schema.mask_phone)
 
     @router.get("/staff/submissions/{sid}", response_class=HTMLResponse)
     def detail(sid: int, request: Request, c: Ctx = Depends(current), db: Session = Depends(get_db)):
@@ -435,8 +455,19 @@ def create_app(settings: Settings | None = None, server_ip_lookup=None) -> FastA
         db.commit()
         rec = to_rec(sub)
         rows = [(lab, schema.display_value(rec, k)) for k, lab in schema.EXPORT_FIELDS]
-        return staff_render(request, c, "detail.html", sub=rec, rows=rows,
-                            therapists=users_by_role(db, "therapist"), users=user_names(db))
+        pmap = practitioner_map(db)
+        users = user_names(db)
+        pairing = couple.compute(db, vault, sub, rec.data)
+        other_rec, other_visible = None, False
+        if pairing.other is not None:
+            other_rec = to_rec(pairing.other)
+            other_visible = db.execute(visible_query(c).where(Submission.id == pairing.other.id)).first() is not None
+        practitioners = active_practitioners(db)
+        if sub.practitioner_id in pmap and not pmap[sub.practitioner_id].active:
+            practitioners.append(pmap[sub.practitioner_id])  # 已停用者若仍是目前指派，下拉仍要能顯示
+        return staff_render(request, c, "detail.html", sub=rec, rows=rows, practitioners=practitioners,
+                            assignee=assignee_label(sub, pmap, users), pairing=pairing, other=other_rec,
+                            other_visible=other_visible, label=assignee_label, pmap=pmap, users=users)
 
     @router.get("/staff/submissions/{sid}/print", response_class=HTMLResponse)
     def print_page(sid: int, request: Request, c: Ctx = Depends(current), db: Session = Depends(get_db)):
@@ -444,7 +475,9 @@ def create_app(settings: Settings | None = None, server_ip_lookup=None) -> FastA
         audit(db, "print", c.user.id, sid, "", client_ip(request))
         db.commit()
         rec = to_rec(sub)
-        return staff_render(request, c, "print.html", sub=rec, d=rec.data, dv=lambda k: schema.display_value(rec, k))
+        prac = db.get(Practitioner, sub.practitioner_id) if sub.practitioner_id else None
+        return staff_render(request, c, "print.html", sub=rec, d=rec.data, prac=prac,
+                            dv=lambda k: schema.display_value(rec, k))
 
     @router.post("/staff/submissions/{sid}/processed")
     def set_processed(sid: int, request: Request, done: str = Form("1"), c: Ctx = Depends(post_admin_staff),
@@ -459,19 +492,21 @@ def create_app(settings: Settings | None = None, server_ip_lookup=None) -> FastA
         return redirect(f"/staff/submissions/{sid}")
 
     @router.post("/staff/submissions/{sid}/assign")
-    def assign(sid: int, request: Request, therapist_id: str = Form(""), c: Ctx = Depends(post_admin_staff),
+    def assign(sid: int, request: Request, practitioner_id: str = Form(""), c: Ctx = Depends(post_admin_staff),
                db: Session = Depends(get_db)):
         sub = get_visible(db, c, sid)
         require_staff_role(c)
-        before = sub.assigned_to
-        if therapist_id:
-            t = db.get(User, int(therapist_id)) if therapist_id.isdigit() else None
-            if not t or t.role != "therapist" or not t.active:
+        before = sub.practitioner_id
+        if practitioner_id:
+            p = db.get(Practitioner, int(practitioner_id)) if practitioner_id.isdigit() else None
+            if not p or (not p.active and p.id != before):
                 raise HTTPException(400, "指派對象無效")
-            sub.assigned_to = t.id
+            sub.practitioner_id = p.id
+            sub.assigned_to = p.user_id  # 有連結登入帳號才讓該帳號看得到
         else:
+            sub.practitioner_id = None
             sub.assigned_to = None
-        audit(db, "assign", c.user.id, sid, f"{before} → {sub.assigned_to}", client_ip(request))
+        audit(db, "assign", c.user.id, sid, f"心理師/社工師 {before} → {sub.practitioner_id}", client_ip(request))
         db.commit()
         return redirect(f"/staff/submissions/{sid}")
 
@@ -533,6 +568,66 @@ def create_app(settings: Settings | None = None, server_ip_lookup=None) -> FastA
         audit(db, "user_create", c.user.id, None, f"{username} ({role})", client_ip(request))
         db.commit()
         return redirect("/staff/users")
+
+    # ---- 心理師/社工師名單（admin、staff 可管理；不是登入帳號）----
+    def practitioners_view(request, c, db, error="", code=200):
+        ps = db.execute(select(Practitioner).order_by(Practitioner.active.desc(), Practitioner.name)).scalars().all()
+        return staff_render(request, c, "practitioners.html", code, practitioners=ps, titles=TITLES, error=error,
+                            therapist_users=users_by_role(db, "therapist"))
+
+    @router.get("/staff/practitioners", response_class=HTMLResponse)
+    def practitioners_page(request: Request, c: Ctx = Depends(need_admin_or_staff), db: Session = Depends(get_db)):
+        return practitioners_view(request, c, db)
+
+    def clean_practitioner_form(db, name, title, user_id, exclude_id=None):
+        name = " ".join((name or "").split())
+        if not name or len(name) > 50:
+            return None, "請填寫姓名（50 字以內）"
+        if title not in TITLES:
+            return None, "請選擇職稱"
+        dup = db.execute(select(Practitioner).where(Practitioner.name == name)).scalar_one_or_none()
+        if dup and dup.id != exclude_id:
+            return None, "名單內已有相同姓名"
+        uid = None
+        if user_id:
+            u = db.get(User, int(user_id)) if user_id.isdigit() else None
+            if not u or u.role != "therapist":
+                return None, "登入帳號無效"
+            uid = u.id
+        return (name, uid), ""
+
+    @router.post("/staff/practitioners")
+    def practitioner_create(request: Request, name: str = Form(""), title: str = Form(""), user_id: str = Form(""),
+                            c: Ctx = Depends(post_admin_staff), db: Session = Depends(get_db)):
+        require_staff_role(c)
+        ok, err = clean_practitioner_form(db, name, title, user_id)
+        if not ok:
+            return practitioners_view(request, c, db, err, 400)
+        p = Practitioner(name=ok[0], title=title, active=True, user_id=ok[1])
+        db.add(p)
+        db.flush()
+        audit(db, "practitioner_edit", c.user.id, None, f"新增 {p.id} {title}", client_ip(request))
+        db.commit()
+        return redirect("/staff/practitioners")
+
+    @router.post("/staff/practitioners/{pid}")
+    def practitioner_update(pid: int, request: Request, name: str = Form(""), title: str = Form(""),
+                            user_id: str = Form(""), active: str = Form("1"), c: Ctx = Depends(post_admin_staff),
+                            db: Session = Depends(get_db)):
+        require_staff_role(c)
+        p = db.get(Practitioner, pid)
+        if not p:
+            raise HTTPException(404, "找不到資料")
+        ok, err = clean_practitioner_form(db, name, title, user_id, exclude_id=p.id)
+        if not ok:
+            return practitioners_view(request, c, db, err, 400)
+        p.name, p.title, p.user_id, p.active = ok[0], title, ok[1], active == "1"
+        for s in db.execute(select(Submission).where(Submission.practitioner_id == p.id)).scalars():
+            s.assigned_to = p.user_id  # 連結帳號變更時，同步已指派送件的可見性
+        audit(db, "practitioner_edit", c.user.id, None, f"修改 {p.id} {title} {'啟用' if p.active else '停用'}",
+              client_ip(request))
+        db.commit()
+        return redirect("/staff/practitioners")
 
     @router.get("/staff/access-log", response_class=HTMLResponse)
     def access_log(request: Request, c: Ctx = Depends(need_admin), db: Session = Depends(get_db)):

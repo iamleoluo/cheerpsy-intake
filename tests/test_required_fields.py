@@ -191,7 +191,7 @@ def test_print_page_has_soap_box_and_new_labels(app, public):
     seed_min(public)
     c = login(app, "clerk")
     html = c.get("/staff/submissions/1/print").text
-    assert re.search(r'<div class="soap"><div class="soap-title">SOAP紀錄</div></div>', html)
+    assert re.search(r'<div class="soap"><div class="soap-title">SOAP紀錄<span class="soap-by">', html)
     assert "print.css" in html and LABEL in html and "主訴摘要" not in html and "如何知道慈恩" in html
     css = open("app/static/print.css", encoding="utf-8").read()
     assert "@page { size: A4; margin: 10mm; }" in css

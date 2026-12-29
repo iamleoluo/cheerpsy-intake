@@ -7,9 +7,11 @@ from sqlalchemy import select
 
 from app.backup import run_backup
 from app.config import Settings
+from app.couple import norm_name
 from app.crypto import Vault
 from app.db import make_session_factory, sqlite_path
 from app.migrate import migrate_legacy
+from app.practitioners import seed_practitioners
 from app.models import ROLES, AuthSession, Submission, User
 from app.security import hash_password
 
@@ -32,6 +34,7 @@ def build_parser():
     sub.add_parser("rotate-keys", help="用 INTAKE_ENCRYPTION_KEY 的第一把金鑰重新加密所有資料")
     sub.add_parser("reindex", help="更換 INTAKE_HMAC_KEY 後重建搜尋索引")
     sub.add_parser("backup", help="立即備份資料庫")
+    sub.add_parser("seed-practitioners", help="補上心理師/社工師名單（只新增不存在的姓名，可重複執行）")
     return p
 
 
@@ -57,7 +60,10 @@ def main(argv=None, settings: Settings | None = None):
         print(migrate_legacy(st.database_url, vault))
         return
     sf = make_session_factory(st.database_url)
-    if a.cmd == "create-user":
+    if a.cmd == "seed-practitioners":
+        added, skipped = seed_practitioners(sf)
+        print(f"心理師/社工師名單：新增 {added} 人，已存在略過 {skipped} 人")
+    elif a.cmd == "create-user":
         if a.allow_weak and st.production:
             sys.exit("production 環境不可使用 --allow-weak")
         pw = read_password(a, f"密碼（至少 {st.min_password_len} 碼）: ")
@@ -93,6 +99,8 @@ def main(argv=None, settings: Settings | None = None):
                     d = vault.decrypt(s.payload_enc)
                     s.mobile_idx = vault.blind("mobile", d.get("mobile") or d.get("home_area", "") + d.get("home_phone", ""))
                     s.id_idx = vault.blind("id", d["id_number"].upper())
+                    pn = d.get("partner_name") if d.get("couple_case") == "是" else ""
+                    s.partner_idx = vault.blind("partner", norm_name(pn)) if pn else None
                 n += 1
             db.commit()
         print(f"已處理 {n} 筆")

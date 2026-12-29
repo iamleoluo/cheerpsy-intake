@@ -24,5 +24,7 @@ html, body { margin: 0; padding: 0; background: #fff; }
   display: flex; flex-direction: column;
   break-inside: avoid; page-break-inside: avoid;
 }
+.soap-by { margin-left: 6mm; font-weight: 600; font-size: 14px; }
+.soap-by .blank { display: inline-block; width: 45mm; border-bottom: 1px solid #333; height: 1em; vertical-align: baseline; }
 .soap-title { padding: 2mm 3mm; border-bottom: 1px solid #333; background: #f3f3f3; font-weight: 700; font-size: 15px; }
 @media print { .noprint { display: none !important; } }

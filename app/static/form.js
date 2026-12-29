@@ -58,7 +58,7 @@
   by.addEventListener('change', fixDays); bm.addEventListener('change', fixDays); fixDays();
 
   // 「其他」才顯示說明欄
-  Array.prototype.forEach.call(form.querySelectorAll('.other-input'), function (inp) {
+  Array.prototype.forEach.call(form.querySelectorAll('[data-show-for]'), function (inp) {
     var sel = $(inp.dataset.showFor);
     function sync() { inp.hidden = sel.value !== inp.dataset.showValue; }
     sel.addEventListener('change', sync); sync();

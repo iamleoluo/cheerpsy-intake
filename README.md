@@ -106,6 +106,17 @@ tunnel 轉進來的請求**保留 `/intake` 前綴**；app 同時處理 `/intake
 - 角色：admin／staff 看全部、搜尋、標記已處理、指派、CSV、列印、QR；admin 另有帳號與存取紀錄；
   therapist 只看指派給自己的，其他一律 404。
 
+## 心理師/社工師名單與伴侶案
+- 「心理師/社工師」名單是獨立資料表（`practitioners`），**不是登入帳號**，只存姓名與職稱（心理師／社工師）。
+  admin、staff 在後台「心理師/社工師」頁可新增、改名、改職稱、停用／啟用；可選擇連結一個 therapist 角色登入帳號，
+  連結後被指派的送件該帳號才看得到（沿用「therapist 只看指派給自己的」）。
+- 初始名單（20 位，全名、預設心理師）：部署後執行一次（可重複執行，只補上不存在的姓名，不覆蓋後台的修改）：
+  `docker compose -p cheerpsy-intake -f docker-compose.yml exec -T intake python cli.py seed-practitioners`
+- 列印頁 SOAP 區塊標題旁顯示「心理師／社工師 姓名」；未指派時留可手寫的底線空白。
+- 伴侶案：表單選填「是否有伴侶案」，選「是」須填伴侶姓名（加密儲存；另存其正規化後的 HMAC 索引供反向比對）。
+  後台以姓名完全相等配對（NFKC＋去空白，不做模糊比對）；同名多筆、姓名不符、對方矛盾時顯示「未連結」並附原因，不會自動合併。
+- 升級時啟動程式會自動為既有資料庫補上新欄位（可為 NULL，既有送件不受影響，可重複執行）。更換 HMAC 金鑰後 `cli.py reindex` 也會重建伴侶索引。
+
 ## 備份與還原
 - 自動備份在 volume 內 `/data/backups/intake-YYYYmmdd-HHMMSS.db`。這與資料庫在同一個 volume，**請定期複製到主機以外**：
   `docker cp cheerpsy-intake:/data/backups ./intake-backups`（備份檔是加密資料，但仍請妥善保管；**金鑰要另外備份**，沒有金鑰就無法解密）。
