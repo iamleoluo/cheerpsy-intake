@@ -120,7 +120,7 @@ def test_assigned_stays_visible_after_deactivation(app, public):
     c.post("/staff/submissions/1/assign", data={"practitioner_id": pid, "csrf": tok})
     c.post(f"/staff/practitioners/{pid}", data={"name": "呂孟育", "title": "心理師", "active": "0", "csrf": tok})
     assert "呂孟育（已停用）" in c.get("/staff/submissions/1").text
-    assert "心理師 呂孟育" in c.get("/staff/submissions/1/print").text
+    assert "心理師：呂孟育" in c.get("/staff/submissions/1/print").text
 
 
 def test_print_soap_author_variants(app, public):
@@ -132,9 +132,9 @@ def test_print_soap_author_variants(app, public):
     tok = csrf_of(c)
     c.post("/staff/submissions/1/assign", data={"practitioner_id": p1, "csrf": tok})
     html = c.get("/staff/submissions/1/print").text
-    assert re.search(r'soap-by">心理師 呂孟育</span>', html) and "心理師／社工師：" not in html
+    assert re.search(r'soap-by">心理師：呂孟育</span>', html) and "心理師／社工師：" not in html
     c.post("/staff/submissions/1/assign", data={"practitioner_id": p2, "csrf": tok})
-    assert re.search(r'soap-by">社工師 潘柔靜</span>', c.get("/staff/submissions/1/print").text)
+    assert re.search(r'soap-by">社工師：潘柔靜</span>', c.get("/staff/submissions/1/print").text)
     css = open("app/static/print.css", encoding="utf-8").read()
     assert re.search(r"\.soap\s*\{[^}]*flex:\s*1 1 auto", css) and "min-height: 276mm" in css
 
@@ -354,3 +354,21 @@ def test_reindex_rebuilds_partner_idx(tmp_path):
     cli.main(["reindex"], settings=st)
     with app.state.sf() as db:
         assert db.get(Submission, 1).partner_idx == want and want
+
+
+def test_practitioners_page_is_table(app):
+    c = login(app, "admin")
+    tok = csrf_of(c)
+    with app.state.sf() as db:
+        t1 = db.execute(select(User).where(User.username == "t1")).scalar_one()
+        db.add(Practitioner(name="連結甲", title="心理師", active=True, user_id=t1.id))
+        db.add(Practitioner(name="停用乙", title="社工師", active=False))
+        db.commit()
+    r = c.get("/staff/practitioners")
+    h = r.text
+    assert r.status_code == 200 and "<table" in h
+    for th in ("<th>姓名</th>", "<th>職稱</th>", "<th>狀態</th>", "<th>連結登入帳號</th>"):
+        assert th in h
+    assert "連結甲" in h and "停用乙" in h and f"（{t1.username}）" in h
+    assert "data-edit=" in h and 'data-pedit=' in h and f'name="csrf" value="{tok}"' in h
+    assert "<script" not in h.replace('<script src="', "")   # 不使用行內 script（CSP）

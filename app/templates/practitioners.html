@@ -2,15 +2,21 @@
 <h1>心理師/社工師名單</h1>
 <p class="hint">這份名單用於「指派心理師/社工師」與列印的 SOAP 撰寫者標示，不是登入帳號。停用後不會出現在指派選單，但已指派的送件仍保留。</p>
 {% if error %}<p class="err">{{ error }}</p>{% endif %}
-{% for p in practitioners %}<form class="card prow" method="post" action="{{ base }}/staff/practitioners/{{ p.id }}"><input type="hidden" name="csrf" value="{{ csrf }}">
-<label class="f">姓名（全名）</label><input type="text" name="name" maxlength="50" value="{{ p.name }}">
-<label class="f">職稱</label><select name="title">{% for t in titles %}<option value="{{ t }}" {{ 'selected' if p.title==t }}>{{ t }}</option>{% endfor %}</select>
-<label class="f">狀態</label><select name="active"><option value="1" {{ 'selected' if p.active }}>啟用</option><option value="0" {{ 'selected' if not p.active }}>停用</option></select>
-<label class="f">連結登入帳號（選填，限心理師角色帳號）</label><select name="user_id"><option value="">（無）</option>{% for u in therapist_users %}<option value="{{ u.id }}" {{ 'selected' if p.user_id==u.id }}>{{ u.display_name }}（{{ u.username }}）</option>{% endfor %}</select>
-<p><button class="btn sec">儲存</button></p></form>
-{% else %}<p>尚無名單</p>{% endfor %}
-<form class="card" method="post" action="{{ base }}/staff/practitioners"><input type="hidden" name="csrf" value="{{ csrf }}"><h2>新增</h2>
-<label class="f">姓名（全名）</label><input type="text" name="name" maxlength="50">
-<label class="f">職稱</label><select name="title">{% for t in titles %}<option value="{{ t }}">{{ t }}</option>{% endfor %}</select>
-<label class="f">連結登入帳號（選填）</label><select name="user_id"><option value="">（無）</option>{% for u in therapist_users %}<option value="{{ u.id }}">{{ u.display_name }}（{{ u.username }}）</option>{% endfor %}</select>
-<p><button class="btn">新增</button></p></form>{% endblock %}
+<div class="tscroll"><table class="t ptable">
+<thead><tr><th>姓名</th><th>職稱</th><th>狀態</th><th>連結登入帳號</th><th>操作</th></tr></thead>
+<tbody>
+{% for p in practitioners %}{% set lu = therapist_users | selectattr('id', 'equalto', p.user_id) | first if p.user_id else none %}
+<tr class="prow-view" data-prow="{{ p.id }}"><td>{{ p.name }}</td><td>{{ p.title }}</td><td>{% if p.active %}<span class="tag ok">啟用</span>{% else %}<span class="tag">停用</span>{% endif %}</td><td>{% if lu %}{{ lu.display_name }}（{{ lu.username }}）{% else %}<span class="mask">—</span>{% endif %}</td><td><button type="button" class="btn sec sm" data-edit="{{ p.id }}">編輯</button></td></tr>
+<tr class="prow-edit" data-pedit="{{ p.id }}" hidden><td colspan="5"><form class="pform" method="post" action="{{ base }}/staff/practitioners/{{ p.id }}"><input type="hidden" name="csrf" value="{{ csrf }}">
+<div><label class="f">姓名（全名）</label><input type="text" name="name" maxlength="50" value="{{ p.name }}"></div>
+<div><label class="f">職稱</label><select name="title">{% for t in titles %}<option value="{{ t }}" {{ 'selected' if p.title==t }}>{{ t }}</option>{% endfor %}</select></div>
+<div><label class="f">狀態</label><select name="active"><option value="1" {{ 'selected' if p.active }}>啟用</option><option value="0" {{ 'selected' if not p.active }}>停用</option></select></div>
+<div><label class="f">連結登入帳號（限心理師角色帳號）</label><select name="user_id"><option value="">（無）</option>{% for u in therapist_users %}<option value="{{ u.id }}" {{ 'selected' if p.user_id==u.id }}>{{ u.display_name }}（{{ u.username }}）</option>{% endfor %}</select></div>
+<div class="pact"><button class="btn sm">儲存</button> <button type="button" class="btn sec sm" data-cancel="{{ p.id }}">取消</button></div></form></td></tr>
+{% else %}<tr><td colspan="5">尚無名單</td></tr>{% endfor %}
+</tbody></table></div>
+<form class="card pform" method="post" action="{{ base }}/staff/practitioners"><input type="hidden" name="csrf" value="{{ csrf }}">
+<div><label class="f">新增姓名（全名）</label><input type="text" name="name" maxlength="50"></div>
+<div><label class="f">職稱</label><select name="title">{% for t in titles %}<option value="{{ t }}">{{ t }}</option>{% endfor %}</select></div>
+<div><label class="f">連結登入帳號（選填）</label><select name="user_id"><option value="">（無）</option>{% for u in therapist_users %}<option value="{{ u.id }}">{{ u.display_name }}（{{ u.username }}）</option>{% endfor %}</select></div>
+<div class="pact"><button class="btn sm">新增</button></div></form>{% endblock %}

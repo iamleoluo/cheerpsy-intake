@@ -58,3 +58,13 @@ fieldset.group{border:0;margin:0;padding:0;min-width:0}
 .group{margin-bottom:6px}.group>.f,fieldset.group>legend.f{display:block;font-weight:600;margin:12px 0 4px;padding:0}
 .group.has-err{border-left:4px solid #c0392b;padding-left:8px}
 .check .req::after{content:" *";color:#c0392b}
+/* 心理師/社工師名單：條列表格，編輯時在該列下方展開小表單 */
+.tscroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
+table.ptable{min-width:560px}
+table.ptable td{vertical-align:middle}
+table.ptable tr[hidden]{display:none}
+.prow-edit td{background:#f6faf8}
+.pform{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:flex-end}
+.pform>div{flex:1 1 180px;min-width:0}
+.pform .pact{flex:none;display:flex;gap:8px}
+.btn.sm{padding:6px 14px;min-height:40px;font-size:.95rem}
