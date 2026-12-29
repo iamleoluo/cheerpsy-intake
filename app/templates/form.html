@@ -57,6 +57,9 @@
 <h2>其他資料</h2><div class="card">
 {{ select('education', '教育程度', schema.EDUCATIONS, v, errors) }}
 {{ select('marriage', '婚姻', schema.MARRIAGES, v, errors) }}
+{{ select('couple_case', '是否有伴侶案（您與伴侶是否一起來做伴侶諮商）', schema.COUPLE_CHOICES, v, errors) }}
+<div class="fld{{ ' has-err' if errors.get('partner_name') }}" id="partner-wrap" data-show-for="f-couple_case" data-show-value="是"{{ '' if v.get('couple_case') == '是' else ' hidden' }}><label class="f req" for="f-partner_name">伴侶姓名（請填伴侶全名，對方也需填寫本表）</label>
+<input id="f-partner_name" name="partner_name" type="text" autocomplete="off" maxlength="30" value="{{ v.get('partner_name', '') }}">{{ err('partner_name', errors) }}</div>
 {{ select('occupation', '職業', schema.OCCUPATIONS, v, errors, other='occupation_other') }}
 {{ text('complaint', schema.COMPLAINT_LABEL, v, errors, max=300) }}
 </div>

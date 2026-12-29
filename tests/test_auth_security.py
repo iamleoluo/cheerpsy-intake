@@ -81,9 +81,12 @@ def test_audit_export_view_assign(app, public):
     ad.get("/staff/submissions/1")
     ad.get("/staff/export.csv")
     with app.state.sf() as db:
-        t1 = db.execute(select(__import__("app.models", fromlist=["User"]).User).where(
-            __import__("app.models", fromlist=["User"]).User.username == "t1")).scalar_one().id
-    ad.post("/staff/submissions/1/assign", data={"therapist_id": t1, "csrf": csrf_of(ad)})
+        from app.models import Practitioner
+        p = Practitioner(name="測試心理師", title="心理師")
+        db.add(p)
+        db.commit()
+        pid = p.id
+    ad.post("/staff/submissions/1/assign", data={"practitioner_id": pid, "csrf": csrf_of(ad)})
     with app.state.sf() as db:
         actions = {a.action for a in db.execute(select(AccessLog)).scalars()}
     assert {"login_ok", "view", "export", "assign"} <= actions

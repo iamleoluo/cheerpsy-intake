@@ -3,12 +3,18 @@
 <p class="noprint"><a class="btn sec" href="{{ base }}/staff/">返回</a> <a class="btn sec" href="{{ base }}/staff/submissions/{{ sub.id }}/print" target="_blank">列印</a></p>
 <div class="card"><dl class="kv">{% for lab, val in rows %}<dt>{{ lab }}</dt><dd>{{ val }}</dd>{% endfor %}
 <dt>送出時間</dt><dd>{{ sub.created_at|ldt }}</dd><dt>同意個資告知</dt><dd>{{ sub.consent_at|ldt }}</dd>
-<dt>指派心理師</dt><dd>{{ users.get(sub.assigned_to, '未指派') }}</dd></dl></div>
+<dt>心理師/社工師</dt><dd>{{ assignee or '未指派' }}</dd></dl></div>
+{% if sub.data.get('couple_case') == '是' or pairing.status != 'none' %}<div class="card couple"><h2>伴侶案</h2>
+{% if pairing.status == 'linked' %}<p><span class="tag ok">已連結</span> 伴侶案：<b>{{ sub.name }}</b> 與 <b>{{ other.name }}</b>
+{% if other_visible %}（<a href="{{ base }}/staff/submissions/{{ other.id }}">查看對方資料</a>）{% endif %}</p>
+{% if other_visible %}<dl class="kv"><dt>對方姓名</dt><dd>{{ other.name }}</dd><dt>對方填表日期</dt><dd>{{ other.form_date }}</dd>
+<dt>對方心理師/社工師</dt><dd>{{ label(other, pmap, users) or '未指派' }}</dd></dl>{% endif %}
+{% else %}<p><span class="tag todo">未連結</span> {{ pairing.message }}</p>{% endif %}</div>{% endif %}
 {% if me.role in ('admin','staff') %}
 <div class="card"><form method="post" action="{{ base }}/staff/submissions/{{ sub.id }}/processed"><input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="done" value="{{ '0' if sub.processed else '1' }}"><button class="btn">{{ '取消已處理' if sub.processed else '標記為已處理' }}</button></form></div>
 <div class="card"><form method="post" action="{{ base }}/staff/submissions/{{ sub.id }}/assign"><input type="hidden" name="csrf" value="{{ csrf }}">
-<label class="f">指派給心理師</label><select name="therapist_id"><option value="">（不指派）</option>
-{% for t in therapists %}<option value="{{ t.id }}" {{ 'selected' if sub.assigned_to==t.id }}>{{ t.display_name }}</option>{% endfor %}</select>
+<label class="f">指派給心理師/社工師</label><select name="practitioner_id"><option value="">（不指派）</option>
+{% for t in practitioners %}<option value="{{ t.id }}" {{ 'selected' if sub.practitioner_id==t.id }}>{{ t.title }} {{ t.name }}{{ '（已停用）' if not t.active }}</option>{% endfor %}</select>
 <p><button class="btn">儲存指派</button></p></form></div>{% endif %}
 {% endblock %}

@@ -114,9 +114,12 @@ def test_therapist_isolation(app, public):
     admin = login(app, "clerk")
     token = csrf_of(admin)
     with app.state.sf() as db:
-        from app.models import User
-        t1 = db.query(User).filter_by(username="t1").one().id
-    assert admin.post("/staff/submissions/1/assign", data={"therapist_id": t1, "csrf": token}).status_code == 303
+        from app.models import Practitioner, User
+        p = Practitioner(name="測試心理師", title="心理師", user_id=db.query(User).filter_by(username="t1").one().id)
+        db.add(p)
+        db.commit()
+        pid = p.id
+    assert admin.post("/staff/submissions/1/assign", data={"practitioner_id": pid, "csrf": token}).status_code == 303
 
     t1c, t2c = login(app, "t1"), login(app, "t2")
     assert t1c.get("/staff/submissions/1").status_code == 200
