@@ -17,5 +17,5 @@
 <tr><th>如何知道慈恩</th><td colspan="3">{{ dv('referral') }}</td></tr>
 <tr><th class="long">{{ schema.COMPLAINT_LABEL }}</th><td colspan="3" class="pre">{{ d.complaint }}</td></tr>
 </table>
-<div class="soap"><div class="soap-title">SOAP紀錄<span class="soap-by">{% if prac %}{{ prac.title }} {{ prac.name }}{% else %}心理師／社工師：<span class="blank"></span>{% endif %}</span></div></div>
+<div class="soap"><div class="soap-title">SOAP紀錄<span class="soap-by">{% if prac %}{{ prac.title }}：{{ prac.name }}{% else %}心理師／社工師：<span class="blank"></span>{% endif %}</span></div></div>
 </div>{% endblock %}
